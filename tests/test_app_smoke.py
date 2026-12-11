@@ -172,3 +172,32 @@ def test_archive_upload_merge_and_bad_file():
     assert st.errors and len(st.session_state["archive"]) == 2
     st = run({"arch_up": _Up(b'{"a": 1}'), "arch_merge": True})                 # JSON مش قايمة
     assert st.errors
+
+
+def _bad_df():
+    import pandas as pd
+    return pd.DataFrame({"Absorbance": [0.0, 0.05, 0.2, 0.5, 0.9, 1.0],
+                         "Concentration": [0.0, 10, 40, 100, 300, 600]})
+
+
+def test_non_monotonic_cubic_warns_and_flags_samples():
+    st = run({CALC: True, "editor": _bad_df()})
+    assert not st.session_state["result"]["mono"]["ok"]
+    assert any("Monotonic" in e for e in st.errors)
+    lo, hi = st.session_state["result"]["mono"]["bad_ranges"][0]
+    st = run({"test_absorbance": (lo + hi) / 2})
+    assert any("Non-monotonic" in e for e in st.errors)
+
+
+def test_pchip_flow_on_bad_data_has_no_warning():
+    st = run({"method": "Monotone — PCHIP (منحنى ما بيرجعش لورا)", CALC: True, "editor": _bad_df(),
+              "test_absorbance": 0.6, "batch_calc": True,
+              "قيم Absorbance (كل قيمة في سطر):": "0.1\n0.6"})
+    r = st.session_state["result"]
+    assert r["method"].startswith("Monotone") and r["mono"]["ok"]
+    assert not st.errors
+
+
+def test_four_points_grade_not_assessable_in_archive():
+    st = run({CALC: True, "save_archive": True})
+    assert st.session_state["archive"][-1]["grade"].startswith("⚪")

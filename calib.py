@@ -94,6 +94,90 @@ def predict_spline(spline, abs_value):
     return float(a[idx] + b[idx] * dx + c[idx] * dx ** 2 + d[idx] * dx ** 3), idx
 
 
+# ───────────────────── Monotone PCHIP (Fritsch–Carlson) ─────────────────────
+def pchip(x, y):
+    """Monotone piecewise-cubic Hermite (نفس خوارزمية scipy.interpolate.PchipInterpolator).
+
+    بيعدّي على كل نقطة، ولو النقاط نفسها طالعة (أو نازلة) على طول، المنحنى
+    بينهم عمره ما يرجع لورا — يعني كل تركيز له امتصاصية واحدة بس.
+    مكتوب بـ numpy عشان البرنامج مش معتمد على scipy. يرجّع (x, y, slopes).
+    """
+    x = np.asarray(x, float)
+    y = np.asarray(y, float)
+    h = np.diff(x)
+    delta = np.diff(y) / h
+    n = len(x)
+    m = np.zeros(n)
+    if n == 2:
+        m[:] = delta[0]
+        return x, y, m
+    for k in range(1, n - 1):
+        d0, d1 = delta[k - 1], delta[k]
+        if d0 == 0 or d1 == 0 or np.sign(d0) != np.sign(d1):
+            m[k] = 0.0
+        else:
+            w1, w2 = 2 * h[k] + h[k - 1], h[k] + 2 * h[k - 1]
+            m[k] = (w1 + w2) / (w1 / d0 + w2 / d1)
+
+    def _edge(h0, h1, d0, d1):
+        d = ((2 * h0 + h1) * d0 - h0 * d1) / (h0 + h1)
+        if np.sign(d) != np.sign(d0):
+            return 0.0
+        if np.sign(d0) != np.sign(d1) and abs(d) > abs(3 * d0):
+            return 3 * d0
+        return d
+    m[0] = _edge(h[0], h[1], delta[0], delta[1])
+    m[-1] = _edge(h[-1], h[-2], delta[-1], delta[-2])
+    return x, y, m
+
+
+def predict_pchip(model, abs_value):
+    x, y, m = model
+    v = float(abs_value)
+    i = int(np.clip(np.searchsorted(x, v) - 1, 0, len(x) - 2))
+    hh = x[i + 1] - x[i]
+    t = (v - x[i]) / hh
+    h00, h10 = 2 * t ** 3 - 3 * t ** 2 + 1, t ** 3 - 2 * t ** 2 + t
+    h01, h11 = -2 * t ** 3 + 3 * t ** 2, t ** 3 - t ** 2
+    return float(h00 * y[i] + h10 * hh * m[i] + h01 * y[i + 1] + h11 * hh * m[i + 1])
+
+
+# ───────────────────────── Monotonicity ─────────────────────────
+def monotonic_check(predict, x, y, n_grid=2001):
+    """يفحص إن المنحنى ماشي في اتجاه واحد جوه نطاق الـ Standards.
+
+    predict: دالة Abs → Conc. بيقيّم المنحنى على n_grid نقطة بين أقل وأعلى Abs.
+    الاتجاه المتوقع من أول وآخر Standard (عادة التركيز بيزيد مع الامتصاصية).
+    يرجّع dict: ok, direction (+1/−1), bad_ranges [(abs_from, abs_to), ...] —
+    المناطق اللي المنحنى فيها ماشي عكس الاتجاه، يعني نفس التركيز ليه أكتر من
+    امتصاصية والنتيجة هناك مش موثوقة.
+    """
+    x = np.asarray(x, float)
+    y = np.asarray(y, float)
+    xs = np.linspace(float(np.min(x)), float(np.max(x)), n_grid)
+    ys = np.array([float(predict(v)) for v in xs])
+    direction = 1 if y[np.argmax(x)] >= y[np.argmin(x)] else -1
+    span = float(np.max(ys) - np.min(ys)) or 1.0
+    wrong = direction * np.diff(ys) < -1e-9 * span
+    ranges = []
+    i = 0
+    while i < len(wrong):
+        if wrong[i]:
+            j = i
+            while j + 1 < len(wrong) and wrong[j + 1]:
+                j += 1
+            ranges.append((float(xs[i]), float(xs[j + 1])))
+            i = j + 1
+        else:
+            i += 1
+    return {"ok": not ranges, "direction": direction, "bad_ranges": ranges}
+
+
+def in_bad_range(check, abs_value):
+    """True لو الامتصاصية جوه منطقة المنحنى فيها مش أحادي الاتجاه (نتيجة ملتبسة)."""
+    return any(lo <= abs_value <= hi for lo, hi in (check or {}).get("bad_ranges", []))
+
+
 # ───────────────────────── جودة المعايرة ─────────────────────────
 def compute_r2(y_actual, y_predicted):
     y_actual = np.asarray(y_actual, float)
@@ -127,8 +211,26 @@ def linearity_r2(x, y):
     return compute_r2(y, np.polyval(lin, x))
 
 
-def validation_score(r2, max_res_pct, r2_lin):
-    """(grade, color, description) — نفس معايير My-spline-new."""
+NOT_ASSESSABLE = "⚪ Not assessable (exact fit)"
+
+
+def fit_dof(n_points, n_params=4):
+    """درجات الحرية للـ Cubic fit (4 معاملات)."""
+    return int(n_points) - int(n_params)
+
+
+def validation_score(r2, max_res_pct, r2_lin, dof=None):
+    """(grade, color, description) — نفس معايير My-spline-new.
+
+    dof = عدد النقاط − 4. لو 0 (4 نقاط بالظبط) المنحنى بيعدّي على كل النقاط،
+    فـ R² = 1 والانحراف = 0 غصب عنه — مفيش أي معلومة عن الجودة، فبدل ما
+    يطلع "Excellent" دايماً بيرجّع "Not assessable".
+    """
+    if dof is not None and dof <= 0:
+        return (NOT_ASSESSABLE, "#6c757d",
+                "4 نقاط بالظبط = المنحنى بيعدّي عليهم كلهم (exact fit)، فـ R² والانحراف "
+                "مش بيقيسوا جودة المعايرة — اعتمد على الـ Linearity والـ Delta check والـ Controls، "
+                "أو زوّد Standard خامس")
     score = 0
     if r2 >= 0.9999:
         score += 3

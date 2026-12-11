@@ -108,3 +108,70 @@ def test_delta_and_range():
     assert calib.delta_pct(10, 12) == pytest.approx(20)
     assert calib.delta_pct(0, 5) == 0
     assert calib.in_range([0.01, 0.15], 0.1) and not calib.in_range([0.01, 0.15], 0.2)
+
+
+# ── Monotonicity + PCHIP ──
+BAD_ABS = [0.05, 0.2, 0.5, 0.9, 1.0]
+BAD_CONC = [10, 40, 100, 300, 600]
+
+
+def test_cubic_non_monotonic_detected():
+    x, y, _ = calib.clean_points(BAD_ABS, BAD_CONC)
+    co = calib.fit_cubic(x, y)
+    chk = calib.monotonic_check(lambda v: np.polyval(co, v), x, y)
+    assert not chk["ok"] and chk["direction"] == 1 and chk["bad_ranges"]
+    lo, hi = chk["bad_ranges"][0]
+    assert calib.in_bad_range(chk, (lo + hi) / 2)
+    assert not calib.in_bad_range(chk, 1.0)
+
+
+def test_natural_spline_non_monotonic_detected():
+    x, y, _ = calib.clean_points([0] + BAD_ABS, [0] + BAD_CONC, keep_zero=True)
+    sp = calib.natural_spline(x, y)
+    chk = calib.monotonic_check(lambda v: calib.predict_spline(sp, v)[0], x, y)
+    assert not chk["ok"]
+
+
+def test_good_default_curve_is_monotonic():
+    x, y, _ = calib.clean_points(ABS, CONC)
+    co = calib.fit_cubic(x, y)
+    assert calib.monotonic_check(lambda v: np.polyval(co, v), x, y)["ok"]
+
+
+def test_decreasing_curve_direction():
+    x = np.array([0.1, 0.3, 0.6, 1.0]); y = np.array([100, 60, 20, 5])
+    pm = calib.pchip(x, y)
+    chk = calib.monotonic_check(lambda v: calib.predict_pchip(pm, v), x, y)
+    assert chk["ok"] and chk["direction"] == -1
+
+
+def test_pchip_interpolates_and_stays_monotonic_on_bad_data():
+    x, y, _ = calib.clean_points([0] + BAD_ABS, [0] + BAD_CONC, keep_zero=True)
+    pm = calib.pchip(x, y)
+    for xi, yi in zip(x, y):
+        assert calib.predict_pchip(pm, xi) == pytest.approx(yi)
+    chk = calib.monotonic_check(lambda v: calib.predict_pchip(pm, v), x, y)
+    assert chk["ok"] and not chk["bad_ranges"]
+
+
+def test_pchip_matches_scipy_if_available():
+    interp = pytest.importorskip("scipy.interpolate")
+    x, y, _ = calib.clean_points([0] + BAD_ABS, [0] + BAD_CONC, keep_zero=True)
+    pm = calib.pchip(x, y)
+    ref = interp.PchipInterpolator(x, y)
+    xs = np.linspace(x.min(), x.max(), 101)
+    np.testing.assert_allclose([calib.predict_pchip(pm, v) for v in xs], ref(xs), rtol=1e-10, atol=1e-10)
+
+
+# ── Validation score with 0 degrees of freedom ──
+def test_exact_fit_is_not_assessable():
+    x, y, _ = calib.clean_points(ABS, CONC)
+    assert calib.fit_dof(len(x)) == 0
+    grade, _, _ = calib.validation_score(1.0, 0.0, 0.9999, calib.fit_dof(len(x)))
+    assert grade == calib.NOT_ASSESSABLE
+
+
+def test_grade_still_given_with_five_points():
+    grade, _, _ = calib.validation_score(1.0, 0.0, 0.9999, calib.fit_dof(5))
+    assert grade.endswith("Excellent")
+    assert calib.validation_score(1.0, 0.0, 0.9999)[0].endswith("Excellent")   # بدون dof زي الأول
