@@ -21,6 +21,7 @@ import calib  # noqa: E402
 APP_TITLE = "🧪 Orange Calibration Tool — BK-280 Spline"
 M_CUBIC = "Cubic — Par A·B·C·D (جهاز BK-280)"
 M_SPLINE = "Natural spline — قطع بين النقاط (Vit-D)"
+M_PCHIP = "Monotone — PCHIP (منحنى ما بيرجعش لورا)"
 
 st.set_page_config(page_title="Orange Calibration Tool", page_icon="🧪", layout="wide")
 st.markdown("""
@@ -114,8 +115,9 @@ for k, v in {"df": DEFAULT_DF, "result": None, "prev_coeffs": None, "archive": [
         st.session_state[k] = v
 
 # ══════════════════════ الإدخال ══════════════════════
-method = st.radio("طريقة الحساب", [M_CUBIC, M_SPLINE], horizontal=True, key="method",
-                  help="Cubic: المعاملات اللي بتتكتب في الجهاز. Spline: منحنى بيعدّي على كل نقطة.")
+method = st.radio("طريقة الحساب", [M_CUBIC, M_SPLINE, M_PCHIP], horizontal=True, key="method",
+                  help="Cubic: المعاملات اللي بتتكتب في الجهاز. Spline: منحنى بيعدّي على كل نقطة. "
+                       "PCHIP: بيعدّي على كل نقطة ومضمون ما يرجعش لورا (monotone) بين الـ Standards.")
 
 st.write("### 📋 جدول بيانات المعايرة")
 col_table, col_hint = st.columns([3, 1])
@@ -123,7 +125,7 @@ with col_hint:
     if method == M_CUBIC:
         st.info("أدخل الـ Standards من أقل لأعلى تركيز.\n\nنقطة (0,0) بتتشال من التركيب زي ما الجهاز بيعمل.")
     else:
-        st.info("أدخل الـ Standards.\n\nفي الـ Spline نقطة (0,0) بتفضل جزء من المنحنى.")
+        st.info("أدخل الـ Standards.\n\nهنا نقطة (0,0) بتفضل جزء من المنحنى.")
 with col_table:
     edited_df = st.data_editor(st.session_state.df, num_rows="dynamic", use_container_width=True, key="editor")
 
@@ -131,11 +133,11 @@ cal_name = st.text_input("اسم هذه المعايرة (اختياري):", pla
 
 if st.button("🔬 احسب (Calculate)", type="primary"):
     df_in = edited_df.apply(pd.to_numeric, errors="coerce")
-    keep_zero = method == M_SPLINE
+    keep_zero = method in (M_SPLINE, M_PCHIP)
     x, y, zero = calib.clean_points(df_in["Absorbance"], df_in["Concentration"], keep_zero=keep_zero)
     if keep_zero:
         err = (None if len(x) >= 3 and len(np.unique(x)) == len(x)
-               else "الـ Spline محتاج 3 نقاط على الأقل بامتصاصيات مختلفة.")
+               else "الطريقة دي محتاجة 3 نقاط على الأقل بامتصاصيات مختلفة.")
     else:
         err = calib.check_points(x, y)
     if err:
@@ -147,10 +149,18 @@ if st.button("🔬 احسب (Calculate)", type="primary"):
             old = st.session_state.result
             if old and old.get("method") == M_CUBIC:
                 st.session_state.prev_coeffs = old["coeffs"]
-            st.session_state.result = dict(method=M_CUBIC, x=x, y=y, coeffs=coeffs, zero=zero)
+            st.session_state.result = dict(method=M_CUBIC, x=x, y=y, coeffs=coeffs, zero=zero,
+                                           mono=calib.monotonic_check(lambda v: np.polyval(coeffs, v), x, y))
+        elif method == M_SPLINE:
+            sp = calib.natural_spline(x, y)
+            st.session_state.result = dict(method=M_SPLINE, x=x, y=y, spline=sp, zero=zero,
+                                           mono=calib.monotonic_check(
+                                               lambda v: calib.predict_spline(sp, v)[0], x, y))
         else:
-            st.session_state.result = dict(method=M_SPLINE, x=x, y=y,
-                                           spline=calib.natural_spline(x, y), zero=zero)
+            pm = calib.pchip(x, y)
+            st.session_state.result = dict(method=M_PCHIP, x=x, y=y, pchip=pm, zero=zero,
+                                           mono=calib.monotonic_check(
+                                               lambda v: calib.predict_pchip(pm, v), x, y))
 
 res = st.session_state.result
 if res is not None and res["method"] != method:
@@ -172,15 +182,29 @@ def curve_plot(x, y, xs, ys, title, extra=None):
     return fig
 
 
-def simulator(predict, x):
-    """محاكي عينة واحدة + Batch — مشترك بين الطريقتين."""
+def mono_warning(mono):
+    """تحذير واضح لو المنحنى مش ماشي في اتجاه واحد جوه نطاق الـ Standards."""
+    if not mono or mono["ok"]:
+        return
+    rng = "، ".join(f"{lo:.4f} → {hi:.4f}" for lo, hi in mono["bad_ranges"])
+    st.error("🚨 **المنحنى مش Monotonic جوه نطاق المعايرة** — بيرجع لورا بين Abs: "
+             f"{rng}.\n\nفي المنطقة دي نفس التركيز ليه أكتر من امتصاصية، فنتيجة أي عينة هناك "
+             "ملتبسة ومش موثوقة. راجع الـ Standards (نقطة غلط؟) أو استخدم طريقة "
+             f"**{M_PCHIP}** اللي مضمون إنها ما ترجعش لورا.")
+
+
+def simulator(predict, x, mono=None):
+    """محاكي عينة واحدة + Batch — مشترك بين الطرق."""
     st.write("### 🔍 Sample Simulator")
     test_abs = st.number_input("أدخل قيمة Absorbance:", min_value=0.0, format="%.4f",
                                step=0.0001, key="test_absorbance")
     if test_abs > 0:
         conc = predict(test_abs)
         st.metric("Concentration المحسوب", f"{conc:.3f}")
-        if calib.in_range(x, test_abs):
+        if calib.in_bad_range(mono, test_abs):
+            st.error("🚨 القيمة دي في منطقة المنحنى فيها بيرجع لورا (Non-monotonic) — "
+                     "التركيز ده ممكن يقابل أكتر من امتصاصية؛ النتيجة ملتبسة ومش موثوقة.")
+        elif calib.in_range(x, test_abs):
             st.success(f"✅ القيمة ضمن نطاق المعايرة ({min(x):.4f} → {max(x):.4f})")
         else:
             st.warning(f"⚠️ القيمة {test_abs:.4f} خارج نطاق المعايرة ({min(x):.4f} → {max(x):.4f}) "
@@ -195,7 +219,9 @@ def simulator(predict, x):
                 "Sample #": [f"S{i + 1}" for i in range(len(vals))],
                 "Absorbance": vals,
                 "Concentration": [round(predict(a), 3) for a in vals],
-                "Status": ["✅ In Range" if calib.in_range(x, a) else "⚠️ Extrapolation" for a in vals],
+                "Status": ["🚨 Non-monotonic (ambiguous)" if calib.in_bad_range(mono, a)
+                           else "✅ In Range" if calib.in_range(x, a) else "⚠️ Extrapolation"
+                           for a in vals],
             })
             st.dataframe(bdf, use_container_width=True, hide_index=True)
             st.download_button("⬇️ تحميل النتائج CSV", bdf.to_csv(index=False).encode("utf-8"),
@@ -220,8 +246,26 @@ if res is not None and res["method"] == M_SPLINE:
         st.dataframe(seg, use_container_width=True, hide_index=True)
         xs = np.linspace(min(x), max(x), 300)
         show(curve_plot(x, y, xs, [calib.predict_spline(sp, v)[0] for v in xs], "Natural Cubic Spline"))
+        mono_warning(res.get("mono"))
     with t2:
-        simulator(lambda v: calib.predict_spline(sp, v)[0], x)
+        mono_warning(res.get("mono"))
+        simulator(lambda v: calib.predict_spline(sp, v)[0], x, res.get("mono"))
+
+# ══════════════════════ نتائج Monotone PCHIP ══════════════════════
+if res is not None and res["method"] == M_PCHIP:
+    x, y, pm = res["x"], res["y"], res["pchip"]
+    t1, t2 = st.tabs(["📊 النتائج", "🔍 Sample Simulator"])
+    with t1:
+        st.info("PCHIP: المنحنى بيعدّي على كل Standard بالظبط، ولو الـ Standards نفسها طالعة على طول "
+                "فالمنحنى بينهم مضمون ما يرجعش لورا (كل تركيز ليه امتصاصية واحدة). "
+                "مفيش Par A–D تتكتب في الجهاز — استخدمه للحساب من هنا.")
+        xs = np.linspace(min(x), max(x), 300)
+        show(curve_plot(x, y, xs, [calib.predict_pchip(pm, v) for v in xs], "Monotone PCHIP"))
+        if res.get("mono") and not res["mono"]["ok"]:
+            st.error("🚨 الـ Standards نفسها مش مترتبة في اتجاه واحد (تركيز أعلى بامتصاصية أقل) — "
+                     "راجع الأرقام؛ ولا طريقة هتطلع منحنى سليم من نقاط كده.")
+    with t2:
+        simulator(lambda v: calib.predict_pchip(pm, v), x, res.get("mono"))
 
 # ══════════════════════ نتائج Cubic Par A–D ══════════════════════
 if res is not None and res["method"] == M_CUBIC:
@@ -232,7 +276,8 @@ if res is not None and res["method"] == M_CUBIC:
     res_pct = calib.residual_pct(y, y_pred)
     max_res = calib.max_residual_pct(y, y_pred)
     r2_lin = calib.linearity_r2(x, y)
-    grade, grade_color, grade_desc = calib.validation_score(r2, max_res, r2_lin)
+    dof = calib.fit_dof(len(x))
+    grade, grade_color, grade_desc = calib.validation_score(r2, max_res, r2_lin, dof)
 
     if res["zero"]:
         st.caption("ℹ️ نقطة (0,0) اتشالت من تركيب المنحنى (زي الجهاز).")
@@ -259,6 +304,7 @@ if res is not None and res["method"] == M_CUBIC:
             for i in range(len(x)):
                 ax.plot([x[i], x[i]], [y[i], y_pred[i]], "gray", linestyle=":", linewidth=1)
         show(curve_plot(x, y, xs, np.polyval(coeffs, xs), "Calibration Curve (Cubic)", _res_lines))
+        mono_warning(res.get("mono"))
 
         st.write("#### جدول المتبقيات (Residuals):")
         st.dataframe(pd.DataFrame({
@@ -294,9 +340,12 @@ if res is not None and res["method"] == M_CUBIC:
                         background-color:{grade_color}22; border:2px solid {grade_color}'>
                         <h1 style='color:{grade_color}; margin:0'>{grade}</h1>
                         <p style='font-size:18px'>{grade_desc}</p></div>""", unsafe_allow_html=True)
-        if len(x) == 4:
-            st.caption("ملاحظة: مع 4 نقاط بالظبط المنحنى بيعدّي عليهم كلهم، فـ R² = 1 والانحراف = 0 دايمًا. "
+        if dof <= 0:
+            st.caption("ملاحظة: مع 4 نقاط بالظبط المنحنى بيعدّي عليهم كلهم، فـ R² = 1 والانحراف = 0 دايمًا "
+                       "(درجات الحرية = 0) — عشان كده الحكم «Not assessable». "
                        "الحكم الحقيقي هنا من الـ Linearity والـ Delta check والـ Controls.")
+        if res.get("mono") and not res["mono"]["ok"]:
+            st.error("🚨 المنحنى مش Monotonic جوه نطاق المعايرة — شوف التحذير في تبويب النتائج.")
         v1, v2, v3 = st.columns(3)
         v1.metric("R² (Cubic Fit)", f"{r2:.6f}")
         v2.metric("Max Residual %", f"{max_res:.2f}%")
@@ -420,7 +469,8 @@ if res is not None and res["method"] == M_CUBIC:
                 st.rerun()
 
     with tab6:
-        simulator(lambda v: float(np.polyval(coeffs, v)), x)
+        mono_warning(res.get("mono"))
+        simulator(lambda v: float(np.polyval(coeffs, v)), x, res.get("mono"))
 
 # ══════════════════════ الفوتر ══════════════════════
 st.markdown("---")
