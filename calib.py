@@ -13,7 +13,7 @@ from __future__ import annotations
 
 import numpy as np
 
-DRIFT_THRESHOLD = 15.0     # % — Delta check
+DRIFT_THRESHOLD = 10.0     # % فرق في التركيز — Delta check (بيتغيّر من الشاشة)
 ONE_POINT_CV = 5.0         # % — One point end
 
 
@@ -42,12 +42,25 @@ def clean_points(abs_vals, conc_vals, keep_zero=False):
     return x[order], y[order], bool(zero.any())
 
 
+def half_rows(abs_vals, conc_vals):
+    """أرقام الصفوف (من 1) اللي فيها خانة واحدة بس مكتوبة: كانت بتتشال من غير تنبيه."""
+    x = np.asarray(abs_vals, dtype=float)
+    y = np.asarray(conc_vals, dtype=float)
+    return [int(i) + 1 for i in np.flatnonzero(np.isnan(x) != np.isnan(y))]
+
+
 def check_points(x, y):
     """رسالة خطأ بالعربي أو None لو النقاط سليمة."""
     if len(x) < 4:
         return "الرجاء إدخال 4 نقاط على الأقل (بعد استبعاد نقطة الصفر)."
     if len(np.unique(x)) != len(x):
         return "فيه قيمتين امتصاصية متكررين — كل Standard لازم يكون له امتصاصية مختلفة."
+    return check_negative(x, y)
+
+
+def check_negative(x, y):
+    if np.any(np.asarray(y) < 0):
+        return "فيه تركيز بالسالب — راجع الجدول."
     return None
 
 
@@ -170,12 +183,21 @@ def monotonic_check(predict, x, y, n_grid=2001):
             i = j + 1
         else:
             i += 1
-    return {"ok": not ranges, "direction": direction, "bad_ranges": ranges}
+    # أقل وأعلى تركيز في كل منطقة راجعة: أي قراءة بتركيز جواهم ليها امتصاصية تانية
+    concs = []
+    for lo, hi in ranges:
+        part = ys[(xs >= lo) & (xs <= hi)]
+        concs.append((float(np.min(part)), float(np.max(part))))
+    return {"ok": not ranges, "direction": direction, "bad_ranges": ranges, "bad_conc": concs}
 
 
-def in_bad_range(check, abs_value):
-    """True لو الامتصاصية جوه منطقة المنحنى فيها مش أحادي الاتجاه (نتيجة ملتبسة)."""
-    return any(lo <= abs_value <= hi for lo, hi in (check or {}).get("bad_ranges", []))
+def in_bad_range(check, abs_value, conc=None):
+    """True لو النتيجة ملتبسة: الامتصاصية جوه المنطقة الراجعة، أو التركيز نفسه بيطلع كمان
+    من امتصاصية جوه المنطقة دي (القراءات اللي قبلها وبعدها على طول)."""
+    check = check or {}
+    if any(lo <= abs_value <= hi for lo, hi in check.get("bad_ranges", [])):
+        return True
+    return conc is not None and any(lo < conc < hi for lo, hi in check.get("bad_conc", []))
 
 
 # ───────────────────────── جودة المعايرة ─────────────────────────
@@ -206,6 +228,17 @@ def max_residual_pct(y, y_pred):
     return float(np.max(np.abs(r))) if r.size else 0.0
 
 
+def low_end(coeffs, x):
+    """الـ Cubic بين الصفر وأول Standard (الجهاز بيحسب فيها برضه).
+
+    يرجّع (التركيز عند Abs=0, ok). ok=False لو المنحنى بينزل تحت الصفر أو بيرجع لورا هناك.
+    """
+    xs = np.linspace(0.0, float(np.min(x)), 200)
+    ys = np.polyval(coeffs, xs)
+    tol = 1e-9 * (float(np.max(np.abs(ys))) or 1.0)
+    return float(ys[0]), bool(np.all(ys >= -tol) and np.all(np.diff(ys) >= -tol))
+
+
 def linearity_r2(x, y):
     lin = np.polyfit(x, y, 1)
     return compute_r2(y, np.polyval(lin, x))
@@ -231,6 +264,10 @@ def validation_score(r2, max_res_pct, r2_lin, dof=None):
                 "4 نقاط بالظبط = المنحنى بيعدّي عليهم كلهم (exact fit)، فـ R² والانحراف "
                 "مش بيقيسوا جودة المعايرة — اعتمد على الـ Linearity والـ Delta check والـ Controls، "
                 "أو زوّد Standard خامس")
+    if r2 < 0.99 or max_res_pct > 5:
+        # نفس صف "Failed" في جدول المعايير: الـ R² بيتحكم فيه أعلى Standard، فمعايرة أقل
+        # Standard فيها بعيد 8% كانت بتطلع "Good"
+        return "🔴 Failed", "#dc3545", "معايرة فاشلة — أعد المعايرة"
     score = 0
     if r2 >= 0.9999:
         score += 3
@@ -279,12 +316,49 @@ def one_point_factor(x, y):
         return None
     f = y[m] / x[m]
     mean = float(np.mean(f))
-    cv = float(np.std(f) / mean * 100) if mean else float("nan")
+    cv = float(np.std(f, ddof=1) / mean * 100) if mean else float("nan")
     return x[m], y[m], f, mean, cv
 
 
 def delta_pct(old, new):
     return 0.0 if old == 0 else float((new - old) / abs(old) * 100)
+
+
+def delta_conc(old_coeffs, new_coeffs, x):
+    """فرق التركيز % بين معايرتين عند امتصاصية كل Standard: [(abs, old, new, %)].
+
+    المعاملات نفسها ما ينفعش تتقارن: تغيّر 1% في الامتصاصية بيغيّر Par A–D عشرات في المية
+    والتركيز ما بيتحركش غير 1–2%، وزيادة 14% في الأربعة مع بعض = 14% في نتيجة كل عينة.
+    """
+    out = []
+    for v in np.asarray(x, float):
+        old, new = float(np.polyval(old_coeffs, v)), float(np.polyval(new_coeffs, v))
+        pct = 0.0 if old == new else float("inf") if old == 0 else (new - old) / abs(old) * 100
+        out.append((float(v), old, new, pct))
+    return out
+
+
+def parse_batch(text):
+    """[(السطر, القيمة أو None)] — بيقبل الأرقام العربي والفاصلة، وسطر غلط ما بيوقفش الباقي."""
+    out = []
+    for raw in (text or "").splitlines():
+        s = raw.strip()
+        if not s:
+            continue
+        try:
+            v = float(s.replace("٫", ".").replace("،", ".").replace(",", "."))
+        except ValueError:
+            v = None
+        out.append((s, v if v is not None and np.isfinite(v) and v >= 0 else None))
+    return out
+
+
+def is_archive_entry(a):
+    """سطر أرشيف سليم: المعاملات و R² أرقام (قيمة نص كانت بتوقف رسم الأرشيف كله)."""
+    try:
+        return all(np.isfinite(float(a[k])) for k in ("par_a", "par_b", "par_c", "par_d", "r2"))
+    except (KeyError, TypeError, ValueError):
+        return False
 
 
 def in_range(x, abs_value):

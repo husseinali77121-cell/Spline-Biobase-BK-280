@@ -8,6 +8,7 @@
 """
 import json
 from datetime import datetime
+from zoneinfo import ZoneInfo
 
 import matplotlib
 matplotlib.use("Agg")
@@ -34,6 +35,11 @@ st.markdown("""
 """, unsafe_allow_html=True)
 
 
+def now():
+    """توقيت القاهرة (سيرفر Streamlit شغال بـ UTC)."""
+    return datetime.now(ZoneInfo("Africa/Cairo"))
+
+
 def _secret(section, key, default=None):
     try:
         return st.secrets[section][key]
@@ -53,7 +59,8 @@ def show(fig):
 # من غيرهم البرنامج بيفتح على طول (زي BK-280 القديم).
 ALLOWED = _secret("allowed_emails", "emails")
 APP_PASS = _secret("app", "password")
-LOGIN_ON = bool(ALLOWED) and bool(APP_PASS)
+# باسورد من غير إيميلات (أو العكس) كان بيسيب البرنامج مفتوح: أي واحدة منهم بتقفله
+LOGIN_ON = bool(ALLOWED) or bool(APP_PASS)
 
 if "authenticated" not in st.session_state:
     st.session_state.authenticated = not LOGIN_ON
@@ -79,16 +86,20 @@ if not st.session_state.authenticated:
     with col_center:
         st.markdown(f"## {APP_TITLE}")
         st.markdown("#### 🔐 تسجيل الدخول")
-        login_email = st.text_input("البريد الإلكتروني", placeholder="example@lab.com", key="login_email")
+        if not APP_PASS:
+            st.error("🔒 الإيميلات متسجلة في الـ Secrets من غير باسورد — ضيف [app] password.")
+            st.stop()
+        login_email = (st.text_input("البريد الإلكتروني", placeholder="example@lab.com", key="login_email")
+                       if ALLOWED else "")
         login_pass = st.text_input("كلمة المرور", type="password", key="login_pass")
         if st.button("دخول ▶", type="primary", use_container_width=True):
-            ok_mail = login_email.strip().lower() in [str(e).lower() for e in ALLOWED]
+            ok_mail = not ALLOWED or login_email.strip().lower() in [str(e).strip().lower() for e in ALLOWED]
             if ok_mail and login_pass == str(APP_PASS):
                 st.session_state.authenticated = True
                 st.session_state.logged_email = login_email.strip().lower()
                 st.rerun()
             else:
-                st.error("❌ البريد الإلكتروني أو كلمة المرور غير صحيحة.")
+                st.error("❌ بيانات الدخول غير صحيحة.")
         st.markdown("---")
         contact_block()
     st.stop()
@@ -110,7 +121,7 @@ DEFAULT_DF = pd.DataFrame({
     "Absorbance": [0.0000, 0.0104, 0.0400, 0.0798, 0.1565],
     "Concentration": [0.0, 5.0, 18.1, 41.4, 97.3],
 })
-for k, v in {"df": DEFAULT_DF, "result": None, "prev_coeffs": None, "archive": []}.items():
+for k, v in {"df": DEFAULT_DF, "result": None, "prev_coeffs": None, "prev_name": "", "archive": []}.items():
     if k not in st.session_state:
         st.session_state[k] = v
 
@@ -131,23 +142,30 @@ with col_table:
 
 cal_name = st.text_input("اسم هذه المعايرة (اختياري):", placeholder="مثال: Ferritin Run#1 — 2026-11-28")
 
+df_in = edited_df.apply(pd.to_numeric, errors="coerce")
+_table = df_in[["Absorbance", "Concentration"]].to_numpy(dtype=float)
 if st.button("🔬 احسب (Calculate)", type="primary"):
-    df_in = edited_df.apply(pd.to_numeric, errors="coerce")
     keep_zero = method in (M_SPLINE, M_PCHIP)
     x, y, zero = calib.clean_points(df_in["Absorbance"], df_in["Concentration"], keep_zero=keep_zero)
     if keep_zero:
         err = (None if len(x) >= 3 and len(np.unique(x)) == len(x)
-               else "الطريقة دي محتاجة 3 نقاط على الأقل بامتصاصيات مختلفة.")
+               else "الطريقة دي محتاجة 3 نقاط على الأقل بامتصاصيات مختلفة.") or calib.check_negative(x, y)
     else:
         err = calib.check_points(x, y)
+    half = calib.half_rows(df_in["Absorbance"], df_in["Concentration"])
+    if half:
+        err = f"الصف {'، '.join(map(str, half))} فيه خانة ناقصة — كمّله أو امسحه."
     if err:
         st.error(err)
     else:
-        st.session_state.df = edited_df
+        # الجدول الأصلي ما بيتغيّرش: الـ data_editor فاكر التعديلات لوحده
         if method == M_CUBIC:
             coeffs = calib.fit_cubic(x, y)
             old = st.session_state.result
-            if old and old.get("method") == M_CUBIC:
+            # المقارنة بالحساب اللي فات بس لو الأرقام اتغيّرت (الضغط مرتين كان بيقول "مفيش
+            # Drift" لأنه بيقارن المعايرة بنفسها)، ومن غير ما نمسح معايرة قديمة اختارها بنفسه
+            if (old and old.get("method") == M_CUBIC and not st.session_state.prev_name
+                    and not np.allclose(old["coeffs"], coeffs)):
                 st.session_state.prev_coeffs = old["coeffs"]
             st.session_state.result = dict(method=M_CUBIC, x=x, y=y, coeffs=coeffs, zero=zero,
                                            mono=calib.monotonic_check(lambda v: np.polyval(coeffs, v), x, y))
@@ -162,7 +180,12 @@ if st.button("🔬 احسب (Calculate)", type="primary"):
                                            mono=calib.monotonic_check(
                                                lambda v: calib.predict_pchip(pm, v), x, y))
 
+        st.session_state.result["table"] = _table
+
 res = st.session_state.result
+if res is not None and not np.array_equal(res["table"], _table, equal_nan=True):
+    st.warning("✏️ الجدول اتغيّر بعد آخر حساب — اضغط «احسب» عشان النتيجة تطلع على الأرقام الجديدة.")
+    res = None
 if res is not None and res["method"] != method:
     st.info("غيّرت طريقة الحساب — اضغط «احسب» تاني.")
     res = None
@@ -201,11 +224,14 @@ def simulator(predict, x, mono=None):
     if test_abs > 0:
         conc = predict(test_abs)
         st.metric("Concentration المحسوب", f"{conc:.3f}")
-        if calib.in_bad_range(mono, test_abs):
+        if calib.in_bad_range(mono, test_abs, conc):
             st.error("🚨 القيمة دي في منطقة المنحنى فيها بيرجع لورا (Non-monotonic) — "
                      "التركيز ده ممكن يقابل أكتر من امتصاصية؛ النتيجة ملتبسة ومش موثوقة.")
         elif calib.in_range(x, test_abs):
             st.success(f"✅ القيمة ضمن نطاق المعايرة ({min(x):.4f} → {max(x):.4f})")
+        elif test_abs < min(x):
+            st.warning(f"⚠️ القيمة {test_abs:.4f} أقل من أول Standard ({min(x):.4f}) — الرقم تقريبي "
+                       "(Extrapolation) والتخفيف مش هيفيد؛ النتيجة تحت مدى المعايرة.")
         else:
             st.warning(f"⚠️ القيمة {test_abs:.4f} خارج نطاق المعايرة ({min(x):.4f} → {max(x):.4f}) "
                        "— النتيجة تقريبية (Extrapolation)؛ يُنصح بالتخفيف وإعادة القياس.")
@@ -213,21 +239,24 @@ def simulator(predict, x, mono=None):
     st.write("#### 📋 Batch — عدة عينات مرة واحدة:")
     batch = st.text_area("قيم Absorbance (كل قيمة في سطر):", placeholder="0.045\n0.081\n0.120", height=140)
     if st.button("احسب Batch", key="batch_calc"):
-        try:
-            vals = [float(v.strip()) for v in batch.strip().splitlines() if v.strip()]
+        rows = calib.parse_batch(batch)
+        vals = [v for _, v in rows if v is not None]
+        bad = [s for s, v in rows if v is None]
+        if bad:
+            st.error("السطور دي مش أرقام صالحة واتسابت: " + " · ".join(bad[:10]))
+        if vals:
             bdf = pd.DataFrame({
-                "Sample #": [f"S{i + 1}" for i in range(len(vals))],
+                "Sample #": [f"S{i + 1}" for i, (_, v) in enumerate(rows) if v is not None],
                 "Absorbance": vals,
                 "Concentration": [round(predict(a), 3) for a in vals],
-                "Status": ["🚨 Non-monotonic (ambiguous)" if calib.in_bad_range(mono, a)
-                           else "✅ In Range" if calib.in_range(x, a) else "⚠️ Extrapolation"
+                "Status": ["🚨 Non-monotonic (ambiguous)" if calib.in_bad_range(mono, a, predict(a))
+                           else "✅ In Range" if calib.in_range(x, a)
+                           else "⚠️ Below range" if a < min(x) else "⚠️ Above range (dilute)"
                            for a in vals],
             })
             st.dataframe(bdf, use_container_width=True, hide_index=True)
-            st.download_button("⬇️ تحميل النتائج CSV", bdf.to_csv(index=False).encode("utf-8"),
+            st.download_button("⬇️ تحميل النتائج CSV", bdf.to_csv(index=False).encode("utf-8-sig"),
                                "batch_results.csv", "text/csv")
-        except ValueError as e:
-            st.error(f"خطأ في الإدخال: {e}")
 
 
 # ══════════════════════ نتائج Natural spline ══════════════════════
@@ -305,6 +334,12 @@ if res is not None and res["method"] == M_CUBIC:
                 ax.plot([x[i], x[i]], [y[i], y_pred[i]], "gray", linestyle=":", linewidth=1)
         show(curve_plot(x, y, xs, np.polyval(coeffs, xs), "Calibration Curve (Cubic)", _res_lines))
         mono_warning(res.get("mono"))
+        at_zero, low_ok = calib.low_end(coeffs, x)
+        if low_ok:
+            st.caption(f"عند Abs = 0 المعادلة بتدّي {at_zero:.3f} (Par D) — ده أقل تركيز يقدر يطلع.")
+        else:
+            st.warning("⚠️ تحت أول Standard المعادلة بتنزل تحت الصفر أو بترجع لورا "
+                       f"(عند Abs = 0 بتدّي {at_zero:.3f}) — العينات الواطية هناك مش موثوقة.")
 
         st.write("#### جدول المتبقيات (Residuals):")
         st.dataframe(pd.DataFrame({
@@ -354,16 +389,17 @@ if res is not None and res["method"] == M_CUBIC:
             "المعيار": ["R² (Cubic)", "Max Residual %", "Linearity R²"],
             "القيمة الحالية": [f"{r2:.6f}", f"{max_res:.2f}%", f"{r2_lin:.6f}"],
             "Excellent": ["≥ 0.9999", "≤ 1%", "≥ 0.999"], "Good": ["≥ 0.999", "≤ 3%", "≥ 0.995"],
-            "Acceptable": ["≥ 0.99", "≤ 5%", "≥ 0.99"], "Failed": ["< 0.99", "> 5%", "< 0.99"],
+            "Acceptable": ["≥ 0.99", "≤ 5%", "أقل من كده"], "Failed": ["< 0.99", "> 5%", "—"],
         }), use_container_width=True, hide_index=True)
         if st.button("💾 حفظ هذه المعايرة في الأرشيف", key="save_archive"):
             entry = {
-                "name": cal_name or f"Calibration {datetime.now():%Y-%m-%d %H:%M}",
-                "timestamp": f"{datetime.now():%Y-%m-%d %H:%M:%S}",
+                "name": cal_name or f"Calibration {now():%Y-%m-%d %H:%M}",
+                "timestamp": f"{now():%Y-%m-%d %H:%M:%S}",
                 "par_a": round(float(par_a), 6), "par_b": round(float(par_b), 6),
                 "par_c": round(float(par_c), 6), "par_d": round(float(par_d), 6),
                 "r2": round(r2, 6), "max_residual_pct": round(max_res, 2),
                 "r2_lin": round(r2_lin, 6), "grade": grade, "n_points": int(len(x)),
+                "standards": " | ".join(f"{a:g}→{c:g}" for a, c in zip(x, y)),
             }
             st.session_state.archive.append(entry)
             st.success(f"✅ تم حفظ '{entry['name']}' — نزّل ملف الأرشيف من تبويب Archive عشان ما يضيعش.")
@@ -372,7 +408,10 @@ if res is not None and res["method"] == M_CUBIC:
         st.write("### ⚠️ Auto Outlier Detection")
         thr = st.slider("حد الشذوذ (%)", min_value=5, max_value=30, value=15, step=1)
         outliers = calib.detect_outliers(x, y, coeffs, thr)
-        if not outliers:
+        if dof <= 0:
+            st.info("⚪ مع 4 نقاط المنحنى بيعدّي عليهم كلهم، فمفيش نقطة ممكن تبان شاذة هنا حتى لو غلط. "
+                    "زوّد Standard خامس، أو قارن بالمعايرة القديمة من تبويب Delta Check.")
+        elif not outliers:
             st.success("✅ لا توجد نقاط شاذة — كل الـ Standards ضمن الحدود.")
         else:
             st.warning(f"⚠️ تم اكتشاف {len(outliers)} نقطة شاذة!")
@@ -403,21 +442,39 @@ if res is not None and res["method"] == M_CUBIC:
             mc = m3.number_input("Par C (قديم)", format="%.6f", key="man_c")
             md = m4.number_input("Par D (قديم)", format="%.6f", key="man_d")
             if st.button("تطبيق المعاملات القديمة", key="apply_prev"):
+                if not any((ma, mb, mc, md)):
+                    st.error("اكتب المعاملات القديمة الأول.")
+                    st.stop()
                 st.session_state.prev_coeffs = np.array([ma, mb, mc, md])
+                st.session_state.prev_name = "معاملات مكتوبة يدوي"
                 st.rerun()
+            _arch = st.session_state.archive
+            if _arch:
+                pick = st.selectbox("أو اختار معايرة من الأرشيف:", range(len(_arch)), key="prev_pick",
+                                    format_func=lambda i: f"{_arch[i]['name']} — {_arch[i]['timestamp']}")
+                if st.button("قارن بيها", key="apply_arch"):
+                    st.session_state.prev_coeffs = np.array([float(_arch[pick][f"par_{c}"]) for c in "abcd"])
+                    st.session_state.prev_name = str(_arch[pick]["name"])
+                    st.rerun()
         else:
-            deltas = [calib.delta_pct(o, n) for o, n in zip(prev, coeffs)]
-            cols = st.columns(4)
-            for col, nm, cur, dlt in zip(cols, "ABCD", coeffs, deltas):
-                col.metric(f"Par {nm}", f"{cur:.6f}", delta=f"{dlt:+.1f}%",
-                           delta_color="inverse" if abs(dlt) > calib.DRIFT_THRESHOLD else "normal")
-            max_drift = max(abs(d) for d in deltas)
-            if max_drift > calib.DRIFT_THRESHOLD:
-                st.error(f"🚨 **Calibration Drift!** أقصى تغيير **{max_drift:.1f}%** "
-                         f"(الحد {calib.DRIFT_THRESHOLD:.0f}%)\n\n- راجع الـ Reagent Lot\n"
+            st.caption(f"المقارنة مع: {st.session_state.prev_name or 'الحساب اللي قبل ده'}")
+            limit = st.slider("أقصى فرق مسموح في التركيز (%)", 3, 30, int(calib.DRIFT_THRESHOLD), key="drift_limit")
+            deltas = calib.delta_conc(prev, coeffs, x)
+            st.dataframe(pd.DataFrame({
+                "Absorbance": [f"{d[0]:.4f}" for d in deltas],
+                "التركيز بالقديمة": [f"{d[1]:.3f}" for d in deltas],
+                "التركيز بالجديدة": [f"{d[2]:.3f}" for d in deltas],
+                "الفرق %": [f"{d[3]:+.1f}%" for d in deltas],
+            }), use_container_width=True, hide_index=True)
+            st.caption("المقارنة بالتركيز مش بأرقام Par A–D: الأرقام دي بتتحرك عشرات في المية مع فرق بسيط جدًا "
+                       "في الامتصاصية، والنتيجة ما بتتغيرش.")
+            max_drift = max(abs(d[3]) for d in deltas)
+            if max_drift > limit:
+                st.error(f"🚨 **Calibration Drift!** أقصى فرق في التركيز **{max_drift:.1f}%** "
+                         f"(الحد {limit}%)\n\n- راجع الـ Reagent Lot\n"
                          "- راجع صلاحية الـ Standards\n- راجع درجة حرارة التحليل")
             else:
-                st.success(f"✅ لا يوجد Drift معتد به — أقصى تغيير {max_drift:.1f}%")
+                st.success(f"✅ لا يوجد Drift معتد به — أقصى فرق في التركيز {max_drift:.1f}%")
             xs = np.linspace(min(x), max(x), 300)
 
             def _prev(ax):
@@ -425,6 +482,7 @@ if res is not None and res["method"] == M_CUBIC:
             show(curve_plot(x, y, xs, np.polyval(coeffs, xs), "Delta Check — Curve Comparison", _prev))
             if st.button("🔄 مسح المعايرة القديمة", key="clear_prev"):
                 st.session_state.prev_coeffs = None
+                st.session_state.prev_name = ""
                 st.rerun()
 
     with tab5:
@@ -436,7 +494,10 @@ if res is not None and res["method"] == M_CUBIC:
                 data = json.loads(up.getvalue().decode("utf-8"))
                 have = {(a["name"], a["timestamp"]) for a in st.session_state.archive}
                 new = [a for a in data if (a.get("name"), a.get("timestamp")) not in have
-                       and all(k in a for k in ("par_a", "par_b", "par_c", "par_d", "r2"))]
+                       and calib.is_archive_entry(a)]
+                for a in new:
+                    a.setdefault("name", "بدون اسم")
+                    a.setdefault("timestamp", "")
                 st.session_state.archive.extend(new)
                 st.success(f"✅ اتضاف {len(new)} معايرة.")
             except (ValueError, TypeError, KeyError, AttributeError) as e:
@@ -462,7 +523,7 @@ if res is not None and res["method"] == M_CUBIC:
             d1, d2 = st.columns(2)
             d1.download_button("⬇️ الأرشيف JSON (للرفع تاني)", json.dumps(arch, ensure_ascii=False, indent=2),
                                "calibration_archive.json", "application/json")
-            d2.download_button("⬇️ الأرشيف CSV (Excel)", adf.to_csv(index=False).encode("utf-8"),
+            d2.download_button("⬇️ الأرشيف CSV (Excel)", adf.to_csv(index=False).encode("utf-8-sig"),
                                "calibration_archive.csv", "text/csv")
             if st.button("🗑️ مسح الأرشيف كله", key="arch_clear"):
                 st.session_state.archive = []

@@ -65,7 +65,8 @@ class FakeSt(types.ModuleType):
     def text_input(self, label, key=None, **k): return self._v(label, key, "")
     def text_area(self, label, key=None, **k): return self._v(label, key, "")
     def number_input(self, label, key=None, **k): return self._v(label, key, 0.0)
-    def slider(self, label, value=None, key=None, **k): return self._v(label, key, value)
+    def selectbox(self, label, options, key=None, **k): return self._v(label, key, list(options)[0])
+    def slider(self, label, lo=None, hi=None, value=None, key=None, **k): return self._v(label, key, value)
     def data_editor(self, df, key=None, **k): return self._v("editor", key, df)
 
 
@@ -101,7 +102,7 @@ def test_cubic_full_flow():
     # تاني حساب: Delta check + أرشيف + محاكي جوه/برا المدى + Batch
     st = run({CALC: True, "save_archive": True, "test_absorbance": 0.05, "batch_calc": True,
               "قيم Absorbance (كل قيمة في سطر):": "0.02\n0.3\n0.1"})
-    assert st.session_state["prev_coeffs"] is not None
+    assert st.session_state["prev_coeffs"] is None          # نفس الأرقام = مفيش معايرة قديمة
     assert len(st.session_state["archive"]) == 1
     st = run({"test_absorbance": 0.5})                      # Extrapolation
     # الرسالة الوحيدة المتوقعة: One-point CV عالي (بيانات Vit-D مش خطية) — مش خطأ في البرنامج
@@ -185,7 +186,7 @@ def test_non_monotonic_cubic_warns_and_flags_samples():
     assert not st.session_state["result"]["mono"]["ok"]
     assert any("Monotonic" in e for e in st.errors)
     lo, hi = st.session_state["result"]["mono"]["bad_ranges"][0]
-    st = run({"test_absorbance": (lo + hi) / 2})
+    st = run({"test_absorbance": (lo + hi) / 2, "editor": _bad_df()})
     assert any("Non-monotonic" in e for e in st.errors)
 
 
@@ -201,3 +202,48 @@ def test_pchip_flow_on_bad_data_has_no_warning():
 def test_four_points_grade_not_assessable_in_archive():
     st = run({CALC: True, "save_archive": True})
     assert st.session_state["archive"][-1]["grade"].startswith("⚪")
+
+
+def _df(a=0.0104, c=5.0):
+    import pandas as pd
+    return pd.DataFrame({"Absorbance": [0.0, a, 0.04, 0.0798, 0.1565], "Concentration": [0.0, c, 18.1, 41.4, 97.3]})
+
+
+def test_changed_table_hides_the_old_result():
+    run({CALC: True})
+    st = run({"editor": _df(c=9.0), "save_archive": True})       # من غير ما يضغط احسب
+    assert st.session_state["archive"] == []
+
+
+def test_new_numbers_keep_the_last_calibration_but_not_over_a_chosen_one():
+    run({CALC: True})
+    first = run({}).session_state["result"]["coeffs"]
+    st = run({CALC: True, "editor": _df(c=5.2)})
+    np.testing.assert_allclose(st.session_state["prev_coeffs"], first)
+    run({"editor": _df(c=5.2), "clear_prev": True})
+    run({"editor": _df(c=5.2), "man_a": 1.0, "apply_prev": True})
+    st = run({CALC: True, "editor": _df(c=5.4)})
+    np.testing.assert_allclose(st.session_state["prev_coeffs"], [1, 0, 0, 0])
+
+
+def test_compare_with_an_archived_calibration():
+    run({CALC: True, "save_archive": True})
+    st = run({"apply_arch": True})
+    np.testing.assert_allclose(st.session_state["prev_coeffs"], st.session_state["result"]["coeffs"], atol=1e-6)
+
+
+def test_a_half_filled_row_is_reported():
+    st = run({CALC: True, "editor": _df(a=float("nan"))})
+    assert any("خانة ناقصة" in e for e in st.errors) and st.session_state["result"] is None
+
+
+@pytest.mark.parametrize("secrets", [{"app": {"password": "p"}}, {"allowed_emails": {"emails": ["a@lab.com"]}}])
+def test_either_secret_alone_closes_the_app(secrets):
+    _FAKE.secrets = secrets
+    assert run({CALC: True}).session_state["authenticated"] is False
+
+
+def test_password_alone_opens_with_the_password():
+    _FAKE.secrets = {"app": {"password": "p"}}
+    assert run({"login_pass": "x", "دخول ▶": True}).session_state["authenticated"] is False
+    assert run({"login_pass": "p", "دخول ▶": True}).session_state["authenticated"] is True
