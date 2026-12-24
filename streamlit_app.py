@@ -93,7 +93,7 @@ if not st.session_state.authenticated:
         login_email = (st.text_input("البريد الإلكتروني", placeholder="example@lab.com", key="login_email")
                        if ALLOWED else "")
         login_pass = st.text_input("كلمة المرور", type="password", key="login_pass")
-        if st.button("دخول ▶", type="primary", use_container_width=True):
+        if st.button("دخول ▶", type="primary", width="stretch"):
             ok_mail = not ALLOWED or login_email.strip().lower() in [str(e).strip().lower() for e in ALLOWED]
             if ok_mail and login_pass == str(APP_PASS):
                 st.session_state.authenticated = True
@@ -162,7 +162,7 @@ with col_hint:
     else:
         st.info("أدخل الـ Standards.\n\nهنا نقطة (0,0) بتفضل جزء من المنحنى.")
 with col_table:
-    edited_df = st.data_editor(st.session_state.df, num_rows="dynamic", use_container_width=True, key="editor")
+    edited_df = st.data_editor(st.session_state.df, num_rows="dynamic", width="stretch", key="editor")
 
 cal_name = st.text_input("اسم هذه المعايرة (اختياري):", placeholder="مثال: Ferritin Run#1 — 2026-11-28")
 
@@ -278,7 +278,7 @@ def simulator(predict, x, mono=None):
                            else "⚠️ Below range" if a < min(x) else "⚠️ Above range (dilute)"
                            for a in vals],
             })
-            st.dataframe(bdf, use_container_width=True, hide_index=True)
+            st.dataframe(bdf, width="stretch", hide_index=True)
             st.download_button("⬇️ تحميل النتائج CSV", bdf.to_csv(index=False).encode("utf-8-sig"),
                                "batch_results.csv", "text/csv")
 
@@ -296,7 +296,7 @@ if res is not None and res["method"] == M_SPLINE:
             "A": np.round(a, 4), "B": np.round(b, 4), "C": np.round(c, 4), "D": np.round(d, 4),
         })
         st.write("#### معادلة كل قطعة:  Conc = A + B·dx + C·dx² + D·dx³  (dx = Abs − من Abs)")
-        st.dataframe(seg, use_container_width=True, hide_index=True)
+        st.dataframe(seg, width="stretch", hide_index=True)
         xs = np.linspace(min(x), max(x), 300)
         show(curve_plot(x, y, xs, [calib.predict_spline(sp, v)[0] for v in xs], "Natural Cubic Spline"))
         mono_warning(res.get("mono"))
@@ -371,7 +371,7 @@ if res is not None and res["method"] == M_CUBIC:
             "Absorbance": np.round(x, 4), "Actual Conc": np.round(y, 3),
             "Fitted Conc": np.round(y_pred, 3), "Residual": np.round(y - y_pred, 4),
             "Residual %": [("—" if np.isnan(r) else f"{r:.2f}") for r in res_pct],
-        }), use_container_width=True, hide_index=True)
+        }), width="stretch", hide_index=True)
 
         st.write("---")
         st.write("### 📊 One Point End Analysis")
@@ -382,7 +382,7 @@ if res is not None and res["method"] == M_CUBIC:
             x_nz, y_nz, factors, mean_k, cv = opf
             st.dataframe(pd.DataFrame({"Absorbance": np.round(x_nz, 4), "Concentration": np.round(y_nz, 2),
                                        "Factor K (Conc/Abs)": np.round(factors, 2)}),
-                         use_container_width=True, hide_index=True)
+                         width="stretch", hide_index=True)
             f1, f2, f3 = st.columns(3)
             f1.metric("Mean K", f"{mean_k:.2f}")
             f2.metric("CV%", f"{cv:.2f}%")
@@ -414,7 +414,7 @@ if res is not None and res["method"] == M_CUBIC:
             "القيمة الحالية": [f"{r2:.6f}", f"{max_res:.2f}%", f"{r2_lin:.6f}"],
             "Excellent": ["≥ 0.9999", "≤ 1%", "≥ 0.999"], "Good": ["≥ 0.999", "≤ 3%", "≥ 0.995"],
             "Acceptable": ["≥ 0.99", "≤ 5%", "أقل من كده"], "Failed": ["< 0.99", "> 5%", "—"],
-        }), use_container_width=True, hide_index=True)
+        }), width="stretch", hide_index=True)
         if st.button("💾 حفظ هذه المعايرة في الأرشيف", key="save_archive"):
             entry = {
                 "name": cal_name or f"Calibration {now():%Y-%m-%d %H:%M}",
@@ -491,7 +491,7 @@ if res is not None and res["method"] == M_CUBIC:
                 "التركيز بالقديمة": [f"{d[1]:.3f}" for d in deltas],
                 "التركيز بالجديدة": [f"{d[2]:.3f}" for d in deltas],
                 "الفرق %": [f"{d[3]:+.1f}%" for d in deltas],
-            }), use_container_width=True, hide_index=True)
+            }), width="stretch", hide_index=True)
             st.caption("المقارنة بالتركيز مش بأرقام Par A–D: الأرقام دي بتتحرك عشرات في المية مع فرق بسيط جدًا "
                        "في الامتصاصية، والنتيجة ما بتتغيرش.")
             max_drift = max(abs(d[3]) for d in deltas)
@@ -534,7 +534,7 @@ if res is not None and res["method"] == M_CUBIC:
             st.info("لا يوجد أرشيف بعد. احفظ المعايرات من تبويب Validation Score.")
         else:
             adf = pd.DataFrame(arch)
-            st.dataframe(adf, use_container_width=True, hide_index=True)
+            st.dataframe(adf, width="stretch", hide_index=True)
             names = [str(a["name"])[:12] for a in arch]
             fig, axes = plt.subplots(2, 2, figsize=(12, 7))
             for i, (p, colr) in enumerate(zip(["par_a", "par_b", "par_c", "par_d"],
