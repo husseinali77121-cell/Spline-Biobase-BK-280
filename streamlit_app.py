@@ -18,6 +18,7 @@ import pandas as pd  # noqa: E402
 import streamlit as st  # noqa: E402
 
 import calib  # noqa: E402
+from archive_store import Archive, ArchiveError  # noqa: E402
 
 APP_TITLE = "🧪 Orange Calibration Tool — BK-280 Spline"
 M_CUBIC = "Cubic — Par A·B·C·D (جهاز BK-280)"
@@ -124,6 +125,29 @@ DEFAULT_DF = pd.DataFrame({
 for k, v in {"df": DEFAULT_DF, "result": None, "prev_coeffs": None, "prev_name": "", "archive": []}.items():
     if k not in st.session_state:
         st.session_state[k] = v
+
+_token, _repo = _secret("archive", "token"), _secret("archive", "repo")
+STORE = (Archive(str(_token), str(_repo), str(_secret("archive", "branch", "main"))) if _token and _repo else None)
+if STORE and "archive_loaded" not in st.session_state:
+    try:
+        st.session_state.archive = [a for a in STORE.load() if calib.is_archive_entry(a)]
+        st.session_state.archive_loaded = True
+    except ArchiveError as e:
+        st.warning(f"⚠️ الأرشيف المحفوظ ماتفتحش: {e}")
+
+
+def keep(entries):
+    """يضيف للأرشيف المفتوح، وللأرشيف الدايم لو متفعّل. يرجّع True لو اتحفظ على GitHub."""
+    st.session_state.archive.extend(entries)
+    if not (STORE and entries):
+        return False
+    try:
+        st.session_state.archive = [a for a in STORE.add(entries) if calib.is_archive_entry(a)]
+        return True
+    except ArchiveError as e:
+        st.error(f"⚠️ المعايرة في الصفحة دي بس وماتحفظتش على GitHub: {e}. نزّل ملف JSON من تبويب Archive.")
+        return False
+
 
 # ══════════════════════ الإدخال ══════════════════════
 method = st.radio("طريقة الحساب", [M_CUBIC, M_SPLINE, M_PCHIP], horizontal=True, key="method",
@@ -401,8 +425,10 @@ if res is not None and res["method"] == M_CUBIC:
                 "r2_lin": round(r2_lin, 6), "grade": grade, "n_points": int(len(x)),
                 "standards": " | ".join(f"{a:g}→{c:g}" for a, c in zip(x, y)),
             }
-            st.session_state.archive.append(entry)
-            st.success(f"✅ تم حفظ '{entry['name']}' — نزّل ملف الأرشيف من تبويب Archive عشان ما يضيعش.")
+            if keep([entry]):
+                st.success(f"✅ تم حفظ '{entry['name']}' في الأرشيف الدايم.")
+            elif not STORE:
+                st.success(f"✅ تم حفظ '{entry['name']}' — نزّل ملف الأرشيف من تبويب Archive عشان ما يضيعش.")
 
     with tab3:
         st.write("### ⚠️ Auto Outlier Detection")
@@ -487,7 +513,8 @@ if res is not None and res["method"] == M_CUBIC:
 
     with tab5:
         st.write("### 🗂️ Archive")
-        st.caption("الأرشيف بيتمسح لما الصفحة تتقفل — نزّله كملف JSON وارفعه تاني المرة الجاية.")
+        st.caption("الأرشيف محفوظ على GitHub وبيفتح لوحده كل مرة." if STORE else
+                   "الأرشيف بيتمسح لما الصفحة تتقفل — نزّله كملف JSON وارفعه تاني المرة الجاية.")
         up = st.file_uploader("📤 رفع ملف أرشيف (JSON)", type=["json"], key="arch_up")
         if up is not None and st.button("دمج الملف مع الأرشيف", key="arch_merge"):
             try:
@@ -498,7 +525,7 @@ if res is not None and res["method"] == M_CUBIC:
                 for a in new:
                     a.setdefault("name", "بدون اسم")
                     a.setdefault("timestamp", "")
-                st.session_state.archive.extend(new)
+                keep(new)
                 st.success(f"✅ اتضاف {len(new)} معايرة.")
             except (ValueError, TypeError, KeyError, AttributeError) as e:
                 st.error(f"الملف مش أرشيف صالح: {e}")
@@ -525,7 +552,7 @@ if res is not None and res["method"] == M_CUBIC:
                                "calibration_archive.json", "application/json")
             d2.download_button("⬇️ الأرشيف CSV (Excel)", adf.to_csv(index=False).encode("utf-8-sig"),
                                "calibration_archive.csv", "text/csv")
-            if st.button("🗑️ مسح الأرشيف كله", key="arch_clear"):
+            if not STORE and st.button("🗑️ مسح الأرشيف كله", key="arch_clear"):
                 st.session_state.archive = []
                 st.rerun()
 
