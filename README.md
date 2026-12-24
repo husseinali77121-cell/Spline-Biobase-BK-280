@@ -38,11 +38,17 @@ email = "..."
 - **4 نقاط:** الـ Score والـ Outlier مش بيتحكم عليهم، لأن المنحنى بيعدّي على النقاط كلها.
 
 ## الأرشيف
-بيتحفظ طول ما الصفحة مفتوحة. نزّله **JSON** من تبويب Archive وارفعه تاني المرة الجاية (أو CSV للإكسل).
+**دايم (اختياري):** اعمل ريبو **Private** للبيانات، وتوكن Fine-grained عليه لوحده بصلاحية Contents: Read and write، وحطهم في Secrets:
+```toml
+[archive]
+token = "github_pat_..."
+repo  = "husseinali77121-cell/lab-calibrations"
+```
+ساعتها كل معايرة بتتحفظ في `data/calibrations.json` وبتفتح لوحدها كل مرة. ومن غير الـ Secrets دي بيتحفظ طول ما الصفحة مفتوحة. نزّله **JSON** من تبويب Archive وارفعه تاني المرة الجاية (أو CSV للإكسل).
 
 ## التشغيل والاختبارات
 ```
 pip install -r requirements.txt
 streamlit run streamlit_app.py
-python -m pytest -q tests        # 51 اختبار: الحسابات مطابقة للبرامج القديمة + تشغيل الواجهة كاملة
+python -m pytest -q tests        # 57 اختبار: الحسابات مطابقة للبرامج القديمة + تشغيل الواجهة كاملة
 ```
