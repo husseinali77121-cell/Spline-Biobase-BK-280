@@ -175,3 +175,55 @@ def test_grade_still_given_with_five_points():
     grade, _, _ = calib.validation_score(1.0, 0.0, 0.9999, calib.fit_dof(5))
     assert grade.endswith("Excellent")
     assert calib.validation_score(1.0, 0.0, 0.9999)[0].endswith("Excellent")   # بدون dof زي الأول
+
+
+# ── مراجعة 24 ديسمبر 2026 ──
+def test_drift_is_judged_on_concentration_not_on_coefficients():
+    x, y, _ = calib.clean_points(ABS, CONC)
+    old = calib.fit_cubic(x, y)
+    new = calib.fit_cubic(x * np.array([1.01, 0.99, 1.01, 0.99]), y)
+    assert max(abs(calib.delta_pct(o, n)) for o, n in zip(old, new)) > 15       # المعاملات اتحركت كتير
+    assert max(abs(d[3]) for d in calib.delta_conc(old, new, x)) < 5            # والنتيجة لأ
+    assert all(d[3] == pytest.approx(14) for d in calib.delta_conc(old, old * 1.14, x))
+
+
+def test_a_bad_low_standard_fails_the_grade():
+    x = np.array([.01, .05, .1, .2, .4, .8]); y = np.array([7, 25, 50, 100, 200, 400.])
+    p = np.polyval(calib.fit_cubic(x, y), x)
+    r2, worst = calib.compute_r2(y, p), calib.max_residual_pct(y, p)
+    assert r2 > 0.9999 and worst > 5
+    assert calib.validation_score(r2, worst, calib.linearity_r2(x, y), 2)[0] == "🔴 Failed"
+
+
+def test_one_point_cv_uses_the_sample_sd():
+    _, _, f, k, cv = calib.one_point_factor([1, 1, 1], [90, 100, 110])
+    assert cv == pytest.approx(10)
+
+
+def test_same_concentration_next_to_a_reversed_part_is_ambiguous_too():
+    x, y, _ = calib.clean_points(BAD_ABS, BAD_CONC)
+    co = calib.fit_cubic(x, y)
+    chk = calib.monotonic_check(lambda v: np.polyval(co, v), x, y)
+    lo, hi = chk["bad_ranges"][0]
+    just_before = lo - (hi - lo) * 0.05
+    assert calib.in_bad_range(chk, just_before, float(np.polyval(co, just_before)))
+    assert not calib.in_bad_range(chk, 1.0, 600.0)
+
+
+def test_low_end_of_the_cubic():
+    x, y, _ = calib.clean_points(ABS, CONC)
+    at_zero, ok = calib.low_end(calib.fit_cubic(x, y), x)
+    assert ok and at_zero == pytest.approx(1.4417, abs=1e-3)
+    assert not calib.low_end([0, 0, 100, -2], [0.05])[1]
+
+
+def test_batch_lines():
+    got = calib.parse_batch("0.045\n\n0,081\n٠٫١٢\nabc\nnan\n-1")
+    assert [v for _, v in got] == [0.045, 0.081, 0.12, None, None, None]
+
+
+def test_negative_concentration_and_archive_entries():
+    assert calib.check_points(np.array([.1, .2, .3, .4]), np.array([1, -2, 3, 4]))
+    ok = dict(par_a=1, par_b="2", par_c=3, par_d=4, r2=1)
+    assert calib.is_archive_entry(ok) and not calib.is_archive_entry({**ok, "par_a": "x"})
+    assert not calib.is_archive_entry({"par_a": 1}) and not calib.is_archive_entry("x")
