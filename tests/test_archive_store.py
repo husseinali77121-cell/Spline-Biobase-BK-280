@@ -74,3 +74,13 @@ def test_refused_token(monkeypatch):
     monkeypatch.setattr(st.requests, "get", lambda *a, **k: R(401))
     with pytest.raises(st.ArchiveError, match="التوكن"):
         st.Archive("t", "o/r").load()
+
+
+def test_a_double_tap_is_one_calibration(monkeypatch):
+    GitHub(monkeypatch)
+    a = st.Archive("t", "o/r")
+    first = {**e("Run 1"), "timestamp": "2026-12-25 10:00:00", "standards": "0.1→5"}
+    a.add([first])
+    assert len(a.add([{**first, "timestamp": "2026-12-25 10:00:02"}])) == 1
+    assert len(a.add([{**first, "timestamp": "2026-12-25 10:00:03", "par_a": 2}])) == 2, "a new fit was dropped"
+    assert len(a.add([{**first, "timestamp": "2026-12-25 11:00:00"}])) == 3, "a later save was dropped"
