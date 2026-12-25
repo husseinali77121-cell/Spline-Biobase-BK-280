@@ -13,6 +13,9 @@ from __future__ import annotations
 
 import numpy as np
 
+MISREAD_PCT = 10.0         # % — غلطة قراية في Standard لازم الحكم يقدر يشوفها قبل ما يقول «جاهزة»
+GOOD_RESIDUAL = 3.0        # % — حد الانحراف في درجة Good
+VISIBLE_SHIFT = 4.0        # % — غلطة بتحرّك الانحراف أقل من كده بتستخبى جوه حد Good + دقة القراءة (1%)
 DRIFT_THRESHOLD = 10.0     # % فرق في التركيز — Delta check (بيتغيّر من الشاشة)
 ONE_POINT_CV = 5.0         # % — One point end
 
@@ -53,8 +56,10 @@ def check_points(x, y):
     """رسالة خطأ بالعربي أو None لو النقاط سليمة."""
     if len(x) < 4:
         return "الرجاء إدخال 4 نقاط على الأقل (بعد استبعاد نقطة الصفر)."
-    if len(np.unique(x)) != len(x):
-        return "فيه قيمتين امتصاصية متكررين — كل Standard لازم يكون له امتصاصية مختلفة."
+    if any(len(np.unique(np.asarray(y)[x == v])) > 1 for v in np.unique(x)):
+        return "نفس الامتصاصية مكتوبة لتركيزين مختلفين — راجع الجدول."
+    if len(np.unique(x)) < 4:
+        return "الرجاء إدخال 4 امتصاصيات مختلفة على الأقل (تكرار نفس القراءة بيتحسب مرة واحدة)."
     return check_negative(x, y)
 
 
@@ -239,6 +244,18 @@ def low_end(coeffs, x):
     return float(ys[0]), bool(np.all(ys >= -tol) and np.all(np.diff(ys) >= -tol))
 
 
+def high_end(coeffs, x, limit=3.0):
+    """أول Abs فوق أعلى Standard المنحنى بيبطل يطلع عندها (لحد `limit`)، أو None.
+
+    الجهاز بيطبّق Par A–D على أي امتصاصية: بعد النقطة دي عينة أعلى بتطلع بتركيز أقل، وممكن سالب.
+    """
+    top = float(np.max(x))
+    direction = np.sign(np.polyval(coeffs, top) - np.polyval(coeffs, float(np.min(x)))) or 1.0
+    xs = np.linspace(top, max(limit, top), 3001)
+    back = np.flatnonzero(direction * np.diff(np.polyval(coeffs, xs)) < 0)
+    return float(xs[back[0]]) if back.size else None
+
+
 def linearity_r2(x, y):
     lin = np.polyfit(x, y, 1)
     return compute_r2(y, np.polyval(lin, x))
@@ -277,7 +294,7 @@ def validation_score(r2, max_res_pct, r2_lin, dof=None):
         score += 1
     if max_res_pct <= 1:
         score += 3
-    elif max_res_pct <= 3:
+    elif max_res_pct <= GOOD_RESIDUAL:
         score += 2
     elif max_res_pct <= 5:
         score += 1
@@ -286,12 +303,89 @@ def validation_score(r2, max_res_pct, r2_lin, dof=None):
     elif r2_lin >= 0.995:
         score += 1
     if score >= 7:
-        return "🟢 Excellent", "#28a745", "معايرة ممتازة — جاهزة للاستخدام"
+        return "🟢 Excellent", "#28a745", "المنحنى قريب جدًا من كل النقاط"
     if score >= 5:
-        return "🔵 Good", "#007bff", "معايرة جيدة — مقبولة للاستخدام"
+        return "🔵 Good", "#007bff", "المنحنى قريب من النقاط"
     if score >= 3:
-        return "🟡 Acceptable", "#ffc107", "معايرة مقبولة — يُنصح بإعادة التحقق"
+        return "🟡 Acceptable", "#ffc107", "المنحنى مقبول — يُنصح بإعادة التحقق"
     return "🔴 Failed", "#dc3545", "معايرة فاشلة — أعد المعايرة"
+
+
+def grade_points(x, y):
+    """درجة الـ Cubic على النقاط دي (نفس اللي بيظهر في الشاشة)."""
+    coeffs = fit_cubic(x, y)
+    y_pred = np.polyval(coeffs, x)
+    return validation_score(compute_r2(y, y_pred), max_residual_pct(y, y_pred), linearity_r2(x, y),
+                            fit_dof(len(x)))
+
+
+# ───────────────────────── هل المعايرة جاهزة؟ ─────────────────────────
+def check_controls(coeffs, controls):
+    """controls = [(الاسم، Abs، أقل مقبول، أعلى مقبول)] ← نفسهم ومعاهم التركيز المحسوب وهل جوه الحدود."""
+    out = []
+    for name, a, lo, hi in controls:
+        conc = float(np.polyval(coeffs, a))
+        out.append(dict(name=name, abs=float(a), low=float(lo), high=float(hi), conc=conc,
+                        ok=bool(lo <= conc <= hi)))
+    return out
+
+
+def unseen_standards(x, y, controls=(), pct=MISREAD_PCT, visible=VISIBLE_SHIFT):
+    """أرقام الـ Standards (من 0) اللي لو قراءتها غلط بـ pct% مفيش حاجة هتبيّن ده.
+
+    الـ Cubic ليه 4 معاملات، فمع 5 نقاط بيلف نفسه على آخر Standard ويعدّي عليه حتى لو غلط:
+    الانحراف بيطلع قريب من صفر والعينات هي اللي بتغلط. بنجرّبها على الأرقام نفسها: نزوّد وننقص
+    قراءة كل Standard، ولو مفيش نقطة انحرافها اتحرك أكتر من `visible`% ولا كنترول خرج من حدوده،
+    يبقى الغلطة مستخبية. تكرار قراءة الـ Standard (سطرين لنفس التركيز) بيخلي غلطته تبان.
+    """
+    x, y = np.asarray(x, float), np.asarray(y, float)
+    base = np.nan_to_num(residual_pct(y, np.polyval(fit_cubic(x, y), x)))
+    out = []
+    for i in range(len(x)):
+        if y[i] == 0 or x[i] == 0:                  # Blank: مفيش نسبة تتحسب عليه
+            continue
+        for k in (1 + pct / 100, 1 - pct / 100):
+            z = x.copy()
+            z[i] *= k
+            coeffs = fit_cubic(z, y)
+            moved = np.nan_to_num(residual_pct(y, np.polyval(coeffs, z))) - base
+            if np.max(np.abs(moved)) <= visible and all(c["ok"] for c in check_controls(coeffs, controls)):
+                out.append(i)
+                break
+    return out
+
+
+READY, NOT_CONFIRMED, NOT_READY = "✅ جاهزة", "🟡 لسه ما اتأكدتش", "⛔ ما تتستخدمش"
+
+
+def readiness(grade, mono_ok, unseen, controls):
+    """(الحكم، اللون، [الأسباب]) — الدرجة بتوصف قرب المنحنى من النقاط، وده لوحده مش «جاهزة».
+
+    unseen = من unseen_standards، controls = من check_controls.
+    """
+    failed = [c["name"] for c in controls if not c["ok"]]
+    why = []
+    if grade.endswith("Failed"):
+        why.append("المنحنى بعيد عن النقاط (Failed).")
+    if not mono_ok:
+        why.append("المنحنى بيرجع لورا جوه نطاق المعايرة.")
+    if failed:
+        why.append("كنترول بره حدوده: " + "، ".join(failed) + ".")
+    if why:
+        return NOT_READY, "#dc3545", why
+    if not controls:
+        why.append("لسه مفيش كنترول متسجل. اكتب قراءته تحت قبل أول عينة.")
+    else:
+        why.append("الكنترول جوه حدوده.")
+    if unseen:
+        names = "، ".join(f"Std {i + 1}" for i in unseen)
+        why.append(f"لو قراءة {names} فيها غلطة {MISREAD_PCT:.0f}% مش هتبان لا في الدرجة ولا في الكنترول، والعينات "
+                   "اللي جنبها هي اللي هتغلط. كرر قراءتها واكتبها في سطر جديد بنفس التركيز.")
+    if grade.endswith("Acceptable") and len(controls) < 2:
+        why.append(f"فيه نقطة بعيدة عن المنحنى أكتر من {GOOD_RESIDUAL:.0f}%، فلازم كنترولين واطي وعالي جوه حدودهم.")
+    if controls and len(why) == 1:
+        return READY, "#28a745", ["الكنترول جوه حدوده، وغلطة قراية في أي Standard كانت هتبان."]
+    return NOT_CONFIRMED, "#b8860b", why
 
 
 def detect_outliers(x, y, coeffs, threshold_pct=15):
@@ -365,7 +459,8 @@ def is_same_press(old, new, seconds=60):
     """نفس المعايرة اتحفظت من لحظات: الضغط على «حفظ» مرتين كان بيحطها في الأرشيف مرتين
     (الوقت بس اللي بيختلف ثانية أو اتنين، وممكن الاسم لو هو الوقت نفسه)."""
     from datetime import datetime
-    keys = ("par_a", "par_b", "par_c", "par_d", "r2", "standards")
+    # ready/controls: حفظ تاني بعد إدخال الكنترول مش نفس الضغطة
+    keys = ("par_a", "par_b", "par_c", "par_d", "r2", "standards", "ready", "controls")
     try:
         gap = (datetime.fromisoformat(new["timestamp"]) - datetime.fromisoformat(old["timestamp"])).total_seconds()
         return abs(gap) <= seconds and all(old.get(k) == new.get(k) for k in keys)
