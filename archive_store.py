@@ -9,6 +9,8 @@ import json
 
 import requests
 
+import calib
+
 API = "https://api.github.com"
 PATH = "data/calibrations.json"
 
@@ -59,7 +61,8 @@ class Archive:
         for _ in range(tries):
             rows, sha = self._read()
             have = {_key(r) for r in rows}
-            new = [e for e in entries if _key(e) not in have]
+            new = [e for e in entries if _key(e) not in have
+                   and not (len(entries) == 1 and any(calib.is_same_press(r, e) for r in rows))]
             if not new:
                 return rows
             rows = rows + new

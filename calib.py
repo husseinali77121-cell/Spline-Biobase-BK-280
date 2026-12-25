@@ -361,5 +361,17 @@ def is_archive_entry(a):
         return False
 
 
+def is_same_press(old, new, seconds=60):
+    """نفس المعايرة اتحفظت من لحظات: الضغط على «حفظ» مرتين كان بيحطها في الأرشيف مرتين
+    (الوقت بس اللي بيختلف ثانية أو اتنين، وممكن الاسم لو هو الوقت نفسه)."""
+    from datetime import datetime
+    keys = ("par_a", "par_b", "par_c", "par_d", "r2", "standards")
+    try:
+        gap = (datetime.fromisoformat(new["timestamp"]) - datetime.fromisoformat(old["timestamp"])).total_seconds()
+        return abs(gap) <= seconds and all(old.get(k) == new.get(k) for k in keys)
+    except (KeyError, TypeError, ValueError):
+        return False
+
+
 def in_range(x, abs_value):
     return float(np.min(x)) <= abs_value <= float(np.max(x))

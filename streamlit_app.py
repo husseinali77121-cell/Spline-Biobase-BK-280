@@ -138,7 +138,8 @@ if STORE and "archive_loaded" not in st.session_state:
 
 def keep(entries):
     """يضيف للأرشيف المفتوح، وللأرشيف الدايم لو متفعّل. يرجّع True لو اتحفظ على GitHub."""
-    st.session_state.archive.extend(entries)
+    if not (len(entries) == 1 and any(calib.is_same_press(a, entries[0]) for a in st.session_state.archive)):
+        st.session_state.archive.extend(entries)
     if not (STORE and entries):
         return False
     try:
