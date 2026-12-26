@@ -206,6 +206,7 @@ if st.button("🔬 احسب (Calculate)", type="primary"):
                                                lambda v: calib.predict_pchip(pm, v), x, y))
 
         st.session_state.result["table"] = _table
+        st.session_state.calc_no = st.session_state.get("calc_no", 0) + 1   # كنترولات كل حساب لوحده
 
 res = st.session_state.result
 if res is not None and not np.array_equal(res["table"], _table, equal_nan=True):
@@ -239,6 +240,29 @@ def mono_warning(mono):
              f"{rng}.\n\nفي المنطقة دي نفس التركيز ليه أكتر من امتصاصية، فنتيجة أي عينة هناك "
              "ملتبسة ومش موثوقة. راجع الـ Standards (نقطة غلط؟) أو استخدم طريقة "
              f"**{M_PCHIP}** اللي مضمون إنها ما ترجعش لورا.")
+
+
+CONTROL_ROWS = (("كنترول واطي", "low"), ("كنترول عالي", "high"), ("كنترول تالت (اختياري)", "extra"))
+
+
+def control_inputs(run):
+    """خانات الكنترول ← ([(الاسم، Abs، من، إلى)]، [رسايل الناقص])."""
+    rows, problems = [], []
+    for label, key in CONTROL_ROWS:
+        cols = st.columns([2, 1, 1, 1])
+        cols[0].markdown(f"**{label}**")
+        vals = [c.number_input(t, min_value=0.0, value=None, format=f, key=f"ctl_{key}_{k}_{run}")
+                for c, t, f, k in zip(cols[1:], ("Abs المقروءة", "أقل مقبول", "أعلى مقبول"),
+                                      ("%.4f", "%.3f", "%.3f"), ("abs", "lo", "hi"))]
+        if all(v is None for v in vals):
+            continue
+        if any(v is None for v in vals):
+            problems.append(f"{label}: كمّل القراءة والحدين.")
+        elif vals[1] >= vals[2]:
+            problems.append(f"{label}: أقل مقبول لازم يكون أصغر من أعلى مقبول.")
+        else:
+            rows.append((label.split(" (")[0], *vals))
+    return rows, problems
 
 
 def simulator(predict, x, mono=None):
@@ -332,6 +356,28 @@ if res is not None and res["method"] == M_CUBIC:
     r2_lin = calib.linearity_r2(x, y)
     dof = calib.fit_dof(len(x))
     grade, grade_color, grade_desc = calib.validation_score(r2, max_res, r2_lin, dof)
+    if not res["mono"]["ok"]:
+        grade, grade_color, grade_desc = "🔴 Failed", "#dc3545", "المنحنى بيرجع لورا — راجع الـ Standards"
+
+    # ── جاهزة ولا لأ؟ فوق التبويبات عشان تبان قبل ما المعاملات تتنقل للجهاز
+    ready_box = st.container()
+    with st.expander("🧪 نتيجة الكنترول بعد المعايرة", expanded=True):
+        st.caption("شغّل الكنترول بالمعايرة دي واكتب الـ Abs بتاعته وحدوده من ورقته.")
+        control_rows, control_problems = control_inputs(st.session_state.get("calc_no", 0))
+        controls = calib.check_controls(coeffs, control_rows)
+        for p in control_problems:
+            st.warning(p)
+        for c in controls:
+            (st.success if c["ok"] else st.error)(
+                f"{'✅' if c['ok'] else '❌'} {c['name']}: {c['conc']:.3f} (المقبول {c['low']:g} → {c['high']:g})")
+    unseen = calib.unseen_standards(x, y, control_rows)
+    unseen_names = "، ".join(f"Std {i + 1}" for i in unseen)
+    ready, ready_color, ready_why = calib.readiness(grade, res["mono"]["ok"], unseen, controls)
+    with ready_box:
+        st.markdown(f"""<div style='padding:12px 18px; border-radius:12px; margin-bottom:8px;
+                        background-color:{ready_color}22; border:2px solid {ready_color}'>
+                        <h3 style='color:{ready_color}; margin:0'>{ready}</h3>
+                        <p style='margin:4px 0 0 0'>{"<br>".join(ready_why)}</p></div>""", unsafe_allow_html=True)
 
     if res["zero"]:
         st.caption("ℹ️ نقطة (0,0) اتشالت من تركيب المنحنى (زي الجهاز).")
@@ -365,6 +411,11 @@ if res is not None and res["method"] == M_CUBIC:
         else:
             st.warning("⚠️ تحت أول Standard المعادلة بتنزل تحت الصفر أو بترجع لورا "
                        f"(عند Abs = 0 بتدّي {at_zero:.3f}) — العينات الواطية هناك مش موثوقة.")
+        turn = calib.high_end(coeffs, x)
+        if turn is not None:
+            st.warning(f"⚠️ فوق آخر Standard المعادلة بترجع لورا من عند Abs = {turn:.3f}: عينة أعلى من كده "
+                       "بتطلع بتركيز أقل من الحقيقي، وممكن سالب. اكتب أعلى حد للتحليل في الجهاز = "
+                       f"{float(max(y)):g}، وأي عينة فوقه تتخفف.")
 
         st.write("#### جدول المتبقيات (Residuals):")
         st.dataframe(pd.DataFrame({
@@ -396,6 +447,8 @@ if res is not None and res["method"] == M_CUBIC:
 
     with tab2:
         st.write("### 🏆 Calibration Validation Score")
+        st.caption("الدرجة دي بتقول المنحنى قريب قد إيه من النقاط، ومش بتقول إن النقاط نفسها مقروءة صح. "
+                   "الحكم على الاستخدام هو المربع اللي فوق التبويبات.")
         st.markdown(f"""<div style='text-align:center; padding:20px; border-radius:12px;
                         background-color:{grade_color}22; border:2px solid {grade_color}'>
                         <h1 style='color:{grade_color}; margin:0'>{grade}</h1>
@@ -404,7 +457,7 @@ if res is not None and res["method"] == M_CUBIC:
             st.caption("ملاحظة: مع 4 نقاط بالظبط المنحنى بيعدّي عليهم كلهم، فـ R² = 1 والانحراف = 0 دايمًا "
                        "(درجات الحرية = 0) — عشان كده الحكم «Not assessable». "
                        "الحكم الحقيقي هنا من الـ Linearity والـ Delta check والـ Controls.")
-        if res.get("mono") and not res["mono"]["ok"]:
+        if not res["mono"]["ok"]:
             st.error("🚨 المنحنى مش Monotonic جوه نطاق المعايرة — شوف التحذير في تبويب النتائج.")
         v1, v2, v3 = st.columns(3)
         v1.metric("R² (Cubic Fit)", f"{r2:.6f}")
@@ -423,7 +476,9 @@ if res is not None and res["method"] == M_CUBIC:
                 "par_a": round(float(par_a), 6), "par_b": round(float(par_b), 6),
                 "par_c": round(float(par_c), 6), "par_d": round(float(par_d), 6),
                 "r2": round(r2, 6), "max_residual_pct": round(max_res, 2),
-                "r2_lin": round(r2_lin, 6), "grade": grade, "n_points": int(len(x)),
+                "r2_lin": round(r2_lin, 6), "grade": grade, "ready": ready, "n_points": int(len(x)),
+                "controls": " | ".join(f"{c['name']} {c['conc']:.3f} ({c['low']:g}–{c['high']:g}) "
+                                       f"{'✅' if c['ok'] else '❌'}" for c in controls),
                 "standards": " | ".join(f"{a:g}→{c:g}" for a, c in zip(x, y)),
             }
             if keep([entry]):
@@ -439,7 +494,11 @@ if res is not None and res["method"] == M_CUBIC:
             st.info("⚪ مع 4 نقاط المنحنى بيعدّي عليهم كلهم، فمفيش نقطة ممكن تبان شاذة هنا حتى لو غلط. "
                     "زوّد Standard خامس، أو قارن بالمعايرة القديمة من تبويب Delta Check.")
         elif not outliers:
-            st.success("✅ لا توجد نقاط شاذة — كل الـ Standards ضمن الحدود.")
+            if unseen:
+                st.info(f"مفيش نقطة شاذة ظاهرة، بس {unseen_names} ما يبانش هنا حتى لو مقروء غلط: "
+                        "المنحنى بيلف نفسه عليه. كرر قراءته.")
+            else:
+                st.success("✅ لا توجد نقاط شاذة — كل الـ Standards ضمن الحدود.")
         else:
             st.warning(f"⚠️ تم اكتشاف {len(outliers)} نقطة شاذة!")
             for idx, pct in outliers:

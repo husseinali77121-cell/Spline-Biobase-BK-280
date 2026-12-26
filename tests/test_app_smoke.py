@@ -57,6 +57,8 @@ class FakeSt(types.ModuleType):
     def columns(self, spec, **k):
         n = spec if isinstance(spec, int) else len(spec)
         return [_Ctx() for _ in range(n)]
+    def container(self, *a, **k): return _Ctx()
+    def expander(self, *a, **k): return _Ctx()
     def tabs(self, names): return [_Ctx() for _ in names]
     def stop(self): raise _Stop()
     def rerun(self): raise _Stop()
@@ -64,7 +66,7 @@ class FakeSt(types.ModuleType):
     def button(self, label, key=None, **k): return bool(self._v(label, key, False))
     def text_input(self, label, key=None, **k): return self._v(label, key, "")
     def text_area(self, label, key=None, **k): return self._v(label, key, "")
-    def number_input(self, label, key=None, **k): return self._v(label, key, 0.0)
+    def number_input(self, label, key=None, value=0.0, **k): return self._v(label, key, value)
     def selectbox(self, label, options, key=None, **k): return self._v(label, key, list(options)[0])
     def slider(self, label, lo=None, hi=None, value=None, key=None, **k): return self._v(label, key, value)
     def data_editor(self, df, key=None, **k): return self._v("editor", key, df)
