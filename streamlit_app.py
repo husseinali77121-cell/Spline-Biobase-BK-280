@@ -290,18 +290,27 @@ def simulator(predict, x, mono=None):
     if st.button("احسب Batch", key="batch_calc"):
         rows = calib.parse_batch(batch)
         vals = [v for _, v in rows if v is not None]
-        bad = [s for s, v in rows if v is None]
+        bad = [f"S{i + 1}: {s}" for i, (s, v) in enumerate(rows) if v is None and s]
+        blank = [f"S{i + 1}" for i, (s, v) in enumerate(rows) if not s]
         if bad:
-            st.error("السطور دي مش أرقام صالحة واتسابت: " + " · ".join(bad[:10]))
+            st.error("السطور دي مش أرقام صالحة، فعيناتها من غير نتيجة: " + " · ".join(bad[:10]))
+        if blank and vals:
+            st.warning("⚠️ فيه سطور فاضية وسط القراءات، ورقم العينة هو رقم السطر، فالعينات دي من غير نتيجة: "
+                       + " · ".join(blank[:10]) + (" …" if len(blank) > 10 else "")
+                       + ". لو مفيش عينات ناقصة، امسح السطور الفاضية واحسب تاني.")
         if vals:
+            def status(s, a):
+                if a is None:
+                    return "⛔ Not a number" if s else "⛔ No reading (blank line)"
+                return ("🚨 Non-monotonic (ambiguous)" if calib.in_bad_range(mono, a, predict(a))
+                        else "✅ In Range" if calib.in_range(x, a)
+                        else "⚠️ Below range" if a < min(x) else "⚠️ Above range (dilute)")
+            # كل سطر ليه صف، حتى اللي من غير نتيجة: ترقيم الجدول والـ CSV هو ترقيم القايمة اللي اتلصقت
             bdf = pd.DataFrame({
-                "Sample #": [f"S{i + 1}" for i, (_, v) in enumerate(rows) if v is not None],
-                "Absorbance": vals,
-                "Concentration": [round(predict(a), 3) for a in vals],
-                "Status": ["🚨 Non-monotonic (ambiguous)" if calib.in_bad_range(mono, a, predict(a))
-                           else "✅ In Range" if calib.in_range(x, a)
-                           else "⚠️ Below range" if a < min(x) else "⚠️ Above range (dilute)"
-                           for a in vals],
+                "Sample #": [f"S{i + 1}" for i in range(len(rows))],
+                "Absorbance": [v for _, v in rows],
+                "Concentration": [None if v is None else round(predict(v), 3) for _, v in rows],
+                "Status": [status(s, v) for s, v in rows],
             })
             st.dataframe(bdf, width="stretch", hide_index=True)
             st.download_button("⬇️ تحميل النتائج CSV", bdf.to_csv(index=False).encode("utf-8-sig"),

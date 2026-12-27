@@ -218,8 +218,19 @@ def test_low_end_of_the_cubic():
 
 
 def test_batch_lines():
-    got = calib.parse_batch("0.045\n\n0,081\n٠٫١٢\nabc\nnan\n-1")
+    got = calib.parse_batch("0.045\n0,081\n٠٫١٢\nabc\nnan\n-1")
     assert [v for _, v in got] == [0.045, 0.081, 0.12, None, None, None]
+
+
+@pytest.mark.parametrize("text, want", [
+    ("0.1\n\n0.3", [0.1, None, 0.3]),                       # خانة فاضية في عمود Excel
+    ("0.1\r\n\r\n \t\r\n0.4\r\n", [0.1, None, None, 0.4]),   # نسخ من ويندوز
+    ("\n0.2", [None, 0.2]),                                  # أول عينة هي الناقصة
+    ("0.1\n0.2\n\n\n  \n", [0.1, 0.2]),                     # الفاضي في الآخر مالوش عينات بعده
+    ("", []), ("  \n\n", []), (None, []),
+])
+def test_a_blank_line_keeps_the_numbers_after_it(text, want):
+    assert [v for _, v in calib.parse_batch(text)] == want
 
 
 def test_negative_concentration_and_archive_entries():
