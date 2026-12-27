@@ -433,11 +433,16 @@ def delta_conc(old_coeffs, new_coeffs, x):
 
 
 def parse_batch(text):
-    """[(السطر, القيمة أو None)] — بيقبل الأرقام العربي والفاصلة، وسطر غلط ما بيوقفش الباقي."""
+    """[(السطر, القيمة أو None)] — بيقبل الأرقام العربي والفاصلة، وسطر غلط ما بيوقفش الباقي.
+
+    رقم العينة = رقم السطر. السطر الفاضي (خانة فاضية في عمود منسوخ من Excel) بيفضل محسوب:
+    لو اتشال، كل عينة بعده كانت بتاخد رقم اللي قبلها ونتيجتها تروح لعينة تانية. الفاضي في الآخر بس بيتشال.
+    """
     out = []
-    for raw in (text or "").splitlines():
+    for raw in (text or "").rstrip().splitlines():
         s = raw.strip()
         if not s:
+            out.append(("", None))
             continue
         try:
             v = float(s.replace("٫", ".").replace("،", ".").replace(",", "."))

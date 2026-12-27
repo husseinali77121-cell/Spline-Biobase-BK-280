@@ -40,19 +40,22 @@ class FakeSt(types.ModuleType):
         self.session_state = _State()
         self.secrets = {}
         self.cfg = {}
-        self.errors = []
+        self.errors, self.warnings, self.tables, self.files = [], [], [], {}
 
     def _v(self, label, key, default):
         return self.cfg.get(key, self.cfg.get(label, default))
 
     def set_page_config(self, **k): pass
     def markdown(self, *a, **k): pass
-    write = title = info = success = warning = caption = latex = subheader = markdown
+    write = title = info = success = caption = latex = subheader = markdown
     def error(self, msg, *a, **k): self.errors.append(msg)
+    def warning(self, msg, *a, **k): self.warnings.append(msg)
     def metric(self, *a, **k): pass
-    def dataframe(self, *a, **k): pass
+    def dataframe(self, df=None, *a, **k): self.tables.append(df)
     def pyplot(self, fig, *a, **k): pass
-    def download_button(self, *a, **k): return False
+    def download_button(self, label, data=None, name=None, *a, **k):
+        self.files[name] = data
+        return False
     def file_uploader(self, label, key=None, **k): return self._v(label, key, None)
     def columns(self, spec, **k):
         n = spec if isinstance(spec, int) else len(spec)
@@ -77,7 +80,7 @@ _FAKE = FakeSt()
 
 def run(cfg):
     _FAKE.cfg = cfg
-    _FAKE.errors = []
+    _FAKE.errors, _FAKE.warnings, _FAKE.tables, _FAKE.files = [], [], [], {}
     sys.modules["streamlit"] = _FAKE
     sys.path.insert(0, ROOT)
     try:
@@ -249,3 +252,25 @@ def test_password_alone_opens_with_the_password():
     _FAKE.secrets = {"app": {"password": "p"}}
     assert run({"login_pass": "x", "دخول ▶": True}).session_state["authenticated"] is False
     assert run({"login_pass": "p", "دخول ▶": True}).session_state["authenticated"] is True
+
+
+@pytest.mark.parametrize("method", ["Natural spline — قطع بين النقاط (Vit-D)",
+                                    "Monotone — PCHIP (منحنى ما بيرجعش لورا)", None])
+def test_a_blank_line_does_not_move_results_to_other_samples(method):
+    """5 عينات، التالتة من غير قراءة والرابعة مكتوبة غلط: S5 لازم تفضل S5 في الجدول والـ CSV."""
+    import csv
+    import io
+    cfg = {CALC: True, "batch_calc": True, "قيم Absorbance (كل قيمة في سطر):": "0.02\n0.05\n\nabc\n0.12\n\n"}
+    st = run({**cfg, **({"method": method} if method else {})})
+    table = next(t for t in st.tables if "Sample #" in getattr(t, "columns", []))
+    rows = list(csv.DictReader(io.StringIO(st.files["batch_results.csv"].decode("utf-8-sig"))))
+    assert list(table["Sample #"]) == [r["Sample #"] for r in rows] == ["S1", "S2", "S3", "S4", "S5"]
+    assert [r["Absorbance"] for r in rows] == ["0.02", "0.05", "", "", "0.12"]
+    assert [bool(r["Concentration"]) for r in rows] == [True, True, False, False, True]
+    assert "blank" in rows[2]["Status"] and "Not a number" in rows[3]["Status"] and "In Range" in rows[4]["Status"]
+    assert any("S3" in w and "S4" not in w for w in st.warnings) and any("S4: abc" in e for e in st.errors)
+
+
+def test_no_blank_line_no_message():
+    st = run({CALC: True, "batch_calc": True, "قيم Absorbance (كل قيمة في سطر):": "0.02\n0.05\n\n\n"})
+    assert not any("سطور فاضية" in w for w in st.warnings)
