@@ -432,6 +432,43 @@ def delta_conc(old_coeffs, new_coeffs, x):
     return out
 
 
+def test_key(name):
+    """«Ferritin »، «ferritin» و «FERRITIN» تحليل واحد."""
+    return "".join(ch for ch in str(name or "").casefold() if ch.isalnum())
+
+
+def same_standards(a, b):
+    """نص تركيزات الـ Standards على الأقل واحدة؟ (من غير الصفر، لأنه في كل التحاليل)"""
+    a, b = [[float(v) for v in vals if v and np.isfinite(v)] for vals in (a, b)]
+    if not a or not b:
+        return False
+    hits = sum(any(np.isclose(v, w, rtol=1e-6) for w in b) for v in a)
+    return hits * 2 >= max(len(a), len(b))
+
+
+def same_test(old, new):
+    """المعايرتين لنفس التحليل؟ كل واحدة {"test": الاسم، "conc": تركيزات الـ Standards}.
+
+    لو الاسمين مكتوبين فالحكم بالاسم. لو واحد فيهم فاضي فالحكم بتركيزات الـ Standards: معايرة Ferritin
+    كانت بتتقارن بمعايرة CRP اللي بعدها وتقول Drift بـ 90%.
+    """
+    a, b = test_key(old.get("test")), test_key(new.get("test"))
+    if a and b:
+        return a == b
+    return same_standards(old.get("conc") or [], new.get("conc") or [])
+
+
+def entry_test(entry):
+    """سطر أرشيف ← {"test", "conc"}. السطور القديمة مالهاش اسم تحليل، فتركيزاتها من خانة standards."""
+    conc = []
+    for part in str(entry.get("standards") or "").split("|"):
+        try:
+            conc.append(float(part.split("→")[1]))
+        except (IndexError, ValueError):
+            continue
+    return {"test": str(entry.get("test") or ""), "conc": conc}
+
+
 def parse_batch(text):
     """[(السطر, القيمة أو None)] — بيقبل الأرقام العربي والفاصلة، وسطر غلط ما بيوقفش الباقي.
 

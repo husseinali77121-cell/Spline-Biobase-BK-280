@@ -122,7 +122,8 @@ DEFAULT_DF = pd.DataFrame({
     "Absorbance": [0.0000, 0.0104, 0.0400, 0.0798, 0.1565],
     "Concentration": [0.0, 5.0, 18.1, 41.4, 97.3],
 })
-for k, v in {"df": DEFAULT_DF, "result": None, "prev_coeffs": None, "prev_name": "", "archive": []}.items():
+for k, v in {"df": DEFAULT_DF, "result": None, "prev_coeffs": None, "prev_name": "", "prev_of": None,
+             "skipped": None, "names": {}, "archive": []}.items():
     if k not in st.session_state:
         st.session_state[k] = v
 
@@ -165,7 +166,25 @@ with col_hint:
 with col_table:
     edited_df = st.data_editor(st.session_state.df, num_rows="dynamic", width="stretch", key="editor")
 
-cal_name = st.text_input("اسم هذه المعايرة (اختياري):", placeholder="مثال: Ferritin Run#1 — 2026-11-28")
+col_test, col_name = st.columns(2)
+with col_test:
+    test_name = st.text_input("اسم التحليل:", placeholder="مثال: Ferritin", key="test_name",
+                              help="المعايرة بتتقارن بمعايرة نفس التحليل بس، وبتتحفظ في الأرشيف باسمه.").strip()
+with col_name:
+    cal_name = st.text_input("اسم هذه المعايرة (اختياري):", placeholder="مثال: Ferritin Run#1 — 2026-11-28",
+                             key="cal_name").strip()
+
+
+
+def name_clash(of):
+    """اسم المعايرة ده اتكتب قبل كده لتحليل تاني؟ (الخانة بتفضل زي ما هي لما الجدول يتغيّر)"""
+    if not cal_name:
+        return False
+    used = st.session_state.names.get(cal_name)
+    others = [used] if used else []
+    others += [calib.entry_test(a) for a in st.session_state.archive if str(a.get("name")) == cal_name]
+    return any(not calib.same_test(o, of) for o in others)
+
 
 df_in = edited_df.apply(pd.to_numeric, errors="coerce")
 _table = df_in[["Absorbance", "Concentration"]].to_numpy(dtype=float)
@@ -183,6 +202,14 @@ if st.button("🔬 احسب (Calculate)", type="primary"):
     if err:
         st.error(err)
     else:
+        this = {"test": test_name, "conc": [float(v) for v in y]}
+        ss = st.session_state
+        ss.skipped = None
+        # المعايرة القديمة لتحليل تاني؟ ما تتقارنش بيها، حتى لو هو اللي كان مختارها للتحليل اللي فات
+        if ss.prev_of and not calib.same_test(ss.prev_of, this):
+            ss.prev_coeffs, ss.prev_name, ss.prev_of = None, "", None
+        if cal_name and not name_clash(this):
+            ss.names[cal_name] = this
         # الجدول الأصلي ما بيتغيّرش: الـ data_editor فاكر التعديلات لوحده
         if method == M_CUBIC:
             coeffs = calib.fit_cubic(x, y)
@@ -191,7 +218,10 @@ if st.button("🔬 احسب (Calculate)", type="primary"):
             # Drift" لأنه بيقارن المعايرة بنفسها)، ومن غير ما نمسح معايرة قديمة اختارها بنفسه
             if (old and old.get("method") == M_CUBIC and not st.session_state.prev_name
                     and not np.allclose(old["coeffs"], coeffs)):
-                st.session_state.prev_coeffs = old["coeffs"]
+                if calib.same_test(old["of"], this):
+                    ss.prev_coeffs, ss.prev_of = old["coeffs"], old["of"]
+                else:
+                    ss.skipped = old
             st.session_state.result = dict(method=M_CUBIC, x=x, y=y, coeffs=coeffs, zero=zero,
                                            mono=calib.monotonic_check(lambda v: np.polyval(coeffs, v), x, y))
         elif method == M_SPLINE:
@@ -206,6 +236,7 @@ if st.button("🔬 احسب (Calculate)", type="primary"):
                                                lambda v: calib.predict_pchip(pm, v), x, y))
 
         st.session_state.result["table"] = _table
+        st.session_state.result["of"] = this
         st.session_state.calc_no = st.session_state.get("calc_no", 0) + 1   # كنترولات كل حساب لوحده
 
 res = st.session_state.result
@@ -215,6 +246,12 @@ if res is not None and not np.array_equal(res["table"], _table, equal_nan=True):
 if res is not None and res["method"] != method:
     st.info("غيّرت طريقة الحساب — اضغط «احسب» تاني.")
     res = None
+if res is not None and res["of"]["test"] != test_name:
+    if res["of"]["test"]:
+        st.info("غيّرت اسم التحليل — اضغط «احسب» تاني.")
+        res = None
+    else:
+        res["of"]["test"] = test_name           # الاسم اتكتب بعد الحساب
 
 
 def curve_plot(x, y, xs, ys, title, extra=None):
@@ -478,9 +515,13 @@ if res is not None and res["method"] == M_CUBIC:
             "Excellent": ["≥ 0.9999", "≤ 1%", "≥ 0.999"], "Good": ["≥ 0.999", "≤ 3%", "≥ 0.995"],
             "Acceptable": ["≥ 0.99", "≤ 5%", "أقل من كده"], "Failed": ["< 0.99", "> 5%", "—"],
         }), width="stretch", hide_index=True)
-        if st.button("💾 حفظ هذه المعايرة في الأرشيف", key="save_archive"):
+        clash = name_clash(res["of"])
+        if clash:
+            st.error(f"«{cal_name}» اسم معايرة لتحليل تاني. غيّر اسم المعايرة فوق عشان دي ماتتحفظش باسم مش بتاعها.")
+        if st.button("💾 حفظ هذه المعايرة في الأرشيف", key="save_archive", disabled=clash) and not clash:
             entry = {
-                "name": cal_name or f"Calibration {now():%Y-%m-%d %H:%M}",
+                "test": test_name,
+                "name": cal_name or f"{test_name or 'Calibration'} {now():%Y-%m-%d %H:%M}",
                 "timestamp": f"{now():%Y-%m-%d %H:%M:%S}",
                 "par_a": round(float(par_a), 6), "par_b": round(float(par_b), 6),
                 "par_c": round(float(par_c), 6), "par_d": round(float(par_d), 6),
@@ -530,7 +571,16 @@ if res is not None and res["method"] == M_CUBIC:
         st.write("### 🔄 Delta Check — مقارنة المعايرة الجديدة بالقديمة")
         prev = st.session_state.prev_coeffs
         if prev is None:
-            st.info("ℹ️ مفيش معايرة سابقة. احسب تاني بعد تعديل البيانات، أو دخّل المعاملات القديمة:")
+            skipped = st.session_state.skipped
+            if skipped:
+                was, is_ = skipped["of"]["test"], res["of"]["test"]
+                st.info("ℹ️ الحساب اللي فات كان " + (f"لتحليل {was}" if was and is_ else "بتركيزات Standards تانية")
+                        + "، فماتقارنش بيه.")
+                if not (was and is_) and st.button("ده نفس التحليل، قارن بيه", key="same_test"):
+                    st.session_state.prev_coeffs, st.session_state.prev_of = skipped["coeffs"], res["of"]
+                    st.session_state.skipped = None
+                    st.rerun()
+            st.info("ℹ️ مفيش معايرة سابقة للتحليل ده. احسب تاني بعد تعديل البيانات، أو دخّل المعاملات القديمة:")
             m1, m2, m3, m4 = st.columns(4)
             ma = m1.number_input("Par A (قديم)", format="%.6f", key="man_a")
             mb = m2.number_input("Par B (قديم)", format="%.6f", key="man_b")
@@ -542,17 +592,27 @@ if res is not None and res["method"] == M_CUBIC:
                     st.stop()
                 st.session_state.prev_coeffs = np.array([ma, mb, mc, md])
                 st.session_state.prev_name = "معاملات مكتوبة يدوي"
+                st.session_state.prev_of = res["of"]
                 st.rerun()
-            _arch = st.session_state.archive
+            # معايرات التحليل ده بس، والأحدث الأول
+            _arch = [a for a in reversed(st.session_state.archive) if calib.same_test(calib.entry_test(a), res["of"])]
+            if st.session_state.archive and not _arch:
+                st.caption("مفيش في الأرشيف معايرة للتحليل ده.")
             if _arch:
-                pick = st.selectbox("أو اختار معايرة من الأرشيف:", range(len(_arch)), key="prev_pick",
+                pick = st.selectbox("أو اختار معايرة لنفس التحليل من الأرشيف:", range(len(_arch)), key="prev_pick",
                                     format_func=lambda i: f"{_arch[i]['name']} — {_arch[i]['timestamp']}")
                 if st.button("قارن بيها", key="apply_arch"):
                     st.session_state.prev_coeffs = np.array([float(_arch[pick][f"par_{c}"]) for c in "abcd"])
                     st.session_state.prev_name = str(_arch[pick]["name"])
+                    st.session_state.prev_of = {"test": res["of"]["test"], "conc":
+                                                calib.entry_test(_arch[pick])["conc"] or res["of"]["conc"]}
                     st.rerun()
         else:
             st.caption(f"المقارنة مع: {st.session_state.prev_name or 'الحساب اللي قبل ده'}")
+            old_conc = (st.session_state.prev_of or {}).get("conc") or []
+            if old_conc and not calib.same_standards(old_conc, res["of"]["conc"]):
+                st.warning(f"⚠️ تركيزات الـ Standards غير اللي في معايرة {test_name} القديمة. لو ده تحليل تاني، "
+                           "غيّر اسم التحليل فوق واحسب من جديد.")
             limit = st.slider("أقصى فرق مسموح في التركيز (%)", 3, 30, int(calib.DRIFT_THRESHOLD), key="drift_limit")
             deltas = calib.delta_conc(prev, coeffs, x)
             st.dataframe(pd.DataFrame({
@@ -578,6 +638,7 @@ if res is not None and res["method"] == M_CUBIC:
             if st.button("🔄 مسح المعايرة القديمة", key="clear_prev"):
                 st.session_state.prev_coeffs = None
                 st.session_state.prev_name = ""
+                st.session_state.prev_of = None
                 st.rerun()
 
     with tab5:
@@ -604,13 +665,28 @@ if res is not None and res["method"] == M_CUBIC:
         else:
             adf = pd.DataFrame(arch)
             st.dataframe(adf, width="stretch", hide_index=True)
-            names = [str(a["name"])[:12] for a in arch]
+            # رسم معاملات كل تحليل لوحده: خط واحد لـ Ferritin و CRP مع بعض مالوش معنى
+            groups = []
+            for a in arch:
+                of = calib.entry_test(a)
+                home = next((g for g in groups if calib.same_test(g[0], of)), None)
+                if home:
+                    home[1].append(a)
+                else:
+                    groups.append((of, [a]))
+            shown = arch
+            if len(groups) > 1:
+                mine = next((i for i, g in enumerate(groups) if calib.same_test(g[0], res["of"])), 0)
+                g = st.selectbox("رسم معاملات تحليل:", range(len(groups)), index=mine, key="arch_test",
+                                 format_func=lambda i: groups[i][0]["test"] or str(groups[i][1][0]["name"]))
+                shown = groups[g][1]
+            names = [str(a["name"])[:12] for a in shown]
             fig, axes = plt.subplots(2, 2, figsize=(12, 7))
             for i, (p, colr) in enumerate(zip(["par_a", "par_b", "par_c", "par_d"],
                                               ["blue", "red", "green", "purple"])):
                 ax = axes[i // 2][i % 2]
-                ax.plot(range(len(arch)), [a[p] for a in arch], "o-", color=colr, linewidth=2)
-                ax.set_xticks(range(len(arch)))
+                ax.plot(range(len(shown)), [a[p] for a in shown], "o-", color=colr, linewidth=2)
+                ax.set_xticks(range(len(shown)))
                 ax.set_xticklabels(names, rotation=30, ha="right", fontsize=7)
                 ax.set_title(f"Par {p[-1].upper()} over time")
                 ax.grid(True, alpha=0.3)
